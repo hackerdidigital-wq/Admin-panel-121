@@ -139,7 +139,13 @@ export function createLocalD1Database(
               existingTables.has('app_announcements') &&
               existingTables.has('app_remote_configs') &&
               existingTables.has('app_heartbeats');
-            currentVersion = has0004 ? migrationFiles.length : Math.min(3, migrationFiles.length);
+            const has0005 = existingTables.has('app_products');
+            currentVersion =
+              has0004 && has0005
+                ? migrationFiles.length
+                : has0004
+                  ? Math.min(4, migrationFiles.length)
+                  : Math.min(3, migrationFiles.length);
             rawDb.exec(`PRAGMA user_version = ${currentVersion};`);
           }
         }

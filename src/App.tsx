@@ -16,6 +16,7 @@ import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { AppsCenterPage } from './pages/AppsCenterPage';
 import { AppWorkspacePage } from './pages/AppWorkspacePage';
+import { ProductsStorePage } from './pages/ProductsStorePage';
 import { UsersPage } from './pages/UsersPage';
 import { UserDetailPage } from './pages/UserDetailPage';
 import { RolesPage } from './pages/RolesPage';
@@ -202,6 +203,9 @@ const AdminWorkspace: React.FC = () => {
           onNavigate={navigate}
         />
       );
+    }
+    if (activeView === 'apps-products') {
+      return <ProductsStorePage onOpenAppWorkspace={(id) => navigate(`app-workspace:${id}`)} />;
     }
     if (activeView.startsWith('apps-')) {
       return <AppsCenterPage subview={activeView} onNavigate={navigate} />;

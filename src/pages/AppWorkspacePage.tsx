@@ -24,6 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { AppProductsTab, type AppProductItem } from '../components/apps/AppProductsTab';
 import { useToast } from '../components/common/Toast';
 import { useAppScope, type ConnectedAppRecord } from '../contexts/AppScopeContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -96,6 +97,8 @@ interface WorkspaceResponse {
     activeKeysCount: number;
     announcementsCount?: number;
     heartbeatsCount?: number;
+    productsCount?: number;
+    publishedProductsCount?: number;
     revenueCents: number;
     txCount: number;
     adRevenueCents: number;
@@ -160,8 +163,13 @@ interface WorkspaceResponse {
     category: string;
     storageNamespace: string;
     checksumSha256: string;
+    isPublic?: boolean;
+    url?: string;
+    sdkMediaUrl?: string;
+    absoluteUrl?: string;
     createdAt: string;
   }>;
+  products?: AppProductItem[];
   webhooks: Array<{
     id: number;
     name: string;
@@ -265,6 +273,7 @@ interface WorkspaceResponse {
 
 type WorkspaceTab =
   | 'overview'
+  | 'products'
   | 'announcements'
   | 'collections'
   | 'users'
@@ -564,6 +573,7 @@ export const AppWorkspacePage: React.FC<{
     workspace;
   const announcements = workspace.announcements || [];
   const heartbeats = workspace.heartbeats || [];
+  const products = workspace.products || [];
   const canonicalPackageName = app.packageName || app.packageOrDomain || app.appUid;
   const cap = app.discoveredCapabilities;
   const activeCollection = collections.find((c) => c.slug === activeCollectionSlug) || null;
@@ -1061,7 +1071,7 @@ export const AppWorkspacePage: React.FC<{
   };
 
   const handleRunSdkVerifier = async (
-    endpoint: 'config' | 'data' | 'announcements' | 'remote-config'
+    endpoint: 'config' | 'data' | 'announcements' | 'remote-config' | 'products' | 'store'
   ) => {
     const keyToUse = testSdkKey.trim();
     if ((endpoint === 'config' || endpoint === 'data') && !keyToUse) {
@@ -1078,7 +1088,11 @@ export const AppWorkspacePage: React.FC<{
           ? `/api/v1/sdk/announcements?package_name=${encodedPkg}&active=1`
           : endpoint === 'remote-config'
             ? `/api/v1/sdk/remote-config?package_name=${encodedPkg}`
-            : `/api/v1/sdk/data/${activeCollectionSlug || collections[0]?.slug || 'leaderboard'}`;
+            : endpoint === 'products'
+              ? `/api/v1/sdk/products?package_name=${encodedPkg}`
+              : endpoint === 'store'
+                ? `/api/v1/sdk/store?package_name=${encodedPkg}`
+                : `/api/v1/sdk/data/${activeCollectionSlug || collections[0]?.slug || 'leaderboard'}`;
     try {
       const reqHeaders: Record<string, string> = {
         'X-Package-Name': canonicalPackageName,
@@ -1112,6 +1126,7 @@ export const AppWorkspacePage: React.FC<{
 
   const tabItems: Array<{ id: WorkspaceTab; label: string }> = [
     { id: 'overview', label: 'Overview & Controls' },
+    { id: 'products', label: `Products & Store (${stats.productsCount ?? products.length})` },
     { id: 'announcements', label: `Announcements & Remote (${announcements.length})` },
     { id: 'collections', label: `Collections & Backend (${collections.length})` },
     { id: 'users', label: `${isGamePlatform ? 'Players' : 'End-Users'} (${stats.endUsersCount})` },
@@ -2174,6 +2189,20 @@ export const AppWorkspacePage: React.FC<{
         </div>
       )}
 
+      {/* TAB 1A: STOREFRONT PRODUCTS, OFFERS & PACKAGES */}
+      {tab === 'products' && (
+        <AppProductsTab
+          appId={app.id}
+          appName={app.name}
+          appUid={app.appUid}
+          packageName={canonicalPackageName}
+          initialProducts={products}
+          canManage={hasPerm('apps.manage') || canManageAppScoped}
+          canUploadFiles={hasPerm('files.write')}
+          onDataChanged={() => loadWorkspace(true)}
+        />
+      )}
+
       {/* TAB 2: COLLECTIONS & CUSTOM BACKEND GENERATOR */}
       {tab === 'collections' && (
         <div className="grid gap-6 lg:grid-cols-12">
@@ -2976,44 +3005,98 @@ export const AppWorkspacePage: React.FC<{
                     </td>
                   </tr>
                 ) : (
-                  files.map((f) => (
-                    <tr key={f.id}>
-                      <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-slate-100">
-                        {f.originalName}
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-500">{f.mimeType}</td>
-                      <td className="py-2.5 pr-3 text-right font-mono tabular-nums">
-                        {(f.sizeBytes / 1024).toFixed(1)} KB
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-400">
-                        {f.checksumSha256.slice(0, 12)}...
-                      </td>
-                      <td className="py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => void downloadWithAuth(`/files/${f.id}/download`, f.originalName)}
-                            className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 dark:border-slate-700"
-                          >
-                            Download
-                          </button>
-                          {hasPerm('files.write') && (
+                  files.map((f) => {
+                    const sdkUrl = f.absoluteUrl || f.url || `/api/v1/sdk/media/${f.id}/${encodeURIComponent(f.originalName)}`;
+                    const isImg = f.mimeType.startsWith('image/');
+                    return (
+                      <tr key={f.id}>
+                        <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-slate-100">
+                          <div className="flex items-center gap-2.5">
+                            {isImg && f.isPublic ? (
+                              <img
+                                src={f.url || `/api/v1/sdk/media/${f.id}/${encodeURIComponent(f.originalName)}`}
+                                alt={f.originalName}
+                                className="h-8 w-8 rounded border border-slate-200 object-cover dark:border-slate-700"
+                              />
+                            ) : null}
+                            <div>
+                              <span className="block">{f.originalName}</span>
+                              {f.isPublic ? (
+                                <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
+                                  Public SDK Media
+                                </span>
+                              ) : (
+                                <span className="font-mono text-[10px] text-slate-400">Private Asset</span>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-500">{f.mimeType}</td>
+                        <td className="py-2.5 pr-3 text-right font-mono tabular-nums">
+                          {(f.sizeBytes / 1024).toFixed(1)} KB
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-400">
+                          {f.checksumSha256.slice(0, 12)}...
+                        </td>
+                        <td className="py-2.5 text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {hasPerm('files.write') && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiRequest(`/files/${f.id}`, {
+                                    method: 'PATCH',
+                                    body: JSON.stringify({ isPublic: !f.isPublic }),
+                                  });
+                                  pushToast({
+                                    type: 'success',
+                                    title: !f.isPublic ? 'Enabled public SDK asset URL' : 'Made asset private',
+                                  });
+                                  await loadWorkspace(true);
+                                }}
+                                className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                                  f.isPublic
+                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300'
+                                    : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {f.isPublic ? 'Public URL On' : 'Make Public'}
+                              </button>
+                            )}
+                            {f.isPublic && (
+                              <button
+                                type="button"
+                                onClick={() => void copyText(`file-url-${f.id}`, sdkUrl, 'SDK media URL')}
+                                className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 dark:border-slate-700"
+                              >
+                                {copiedKey === `file-url-${f.id}` ? 'Copied' : 'Copy URL'}
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={async () => {
-                                await apiRequest(`/files/${f.id}`, { method: 'DELETE' });
-                                pushToast({ type: 'success', title: 'File deleted' });
-                                await loadWorkspace();
-                              }}
-                              className="rounded border border-red-200 px-2 py-1 text-red-600 dark:border-red-900"
+                              onClick={() => void downloadWithAuth(`/files/${f.id}/download`, f.originalName)}
+                              className="rounded border border-slate-200 px-2 py-1 hover:bg-slate-50 dark:border-slate-700"
                             >
-                              Delete
+                              Download
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                            {hasPerm('files.write') && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiRequest(`/files/${f.id}`, { method: 'DELETE' });
+                                  pushToast({ type: 'success', title: 'File deleted' });
+                                  await loadWorkspace();
+                                }}
+                                className="rounded border border-red-200 px-2 py-1 text-red-600 dark:border-red-900"
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -3160,10 +3243,26 @@ export const AppWorkspacePage: React.FC<{
                 <button
                   type="button"
                   disabled={sdkRunning}
-                  onClick={() => void handleRunSdkVerifier('announcements')}
+                  onClick={() => void handleRunSdkVerifier('products')}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 font-medium text-white hover:bg-blue-700"
                 >
                   <Zap className="h-3.5 w-3.5" />
+                  Test GET /sdk/products
+                </button>
+                <button
+                  type="button"
+                  disabled={sdkRunning}
+                  onClick={() => void handleRunSdkVerifier('store')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 font-medium hover:bg-slate-50 dark:border-slate-700"
+                >
+                  Test GET /sdk/store
+                </button>
+                <button
+                  type="button"
+                  disabled={sdkRunning}
+                  onClick={() => void handleRunSdkVerifier('announcements')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 font-medium hover:bg-slate-50 dark:border-slate-700"
+                >
                   Test GET /sdk/announcements
                 </button>
                 <button

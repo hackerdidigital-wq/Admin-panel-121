@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Database, Download, Eye, RotateCcw, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { CheckCircle2, Copy, Database, Download, Eye, RotateCcw, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { apiRequest, downloadWithAuth } from '../lib/api';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useToast } from '../components/common/Toast';
@@ -319,6 +319,7 @@ export const DatabaseManagementPage: React.FC<{ subview: string }> = ({ subview 
                   : [
                       'users',
                       'connected_apps',
+                      'app_products',
                       'app_users',
                       'app_api_keys',
                       'webhooks',
@@ -387,6 +388,10 @@ export const FilesManagementPage: React.FC<{ subview: string }> = ({ subview }) 
       category: string;
       checksumSha256: string;
       usageCount: number;
+      isPublic?: boolean;
+      url?: string;
+      sdkMediaUrl?: string;
+      absoluteUrl?: string;
       createdAt: string;
     }>
   >([]);
@@ -488,47 +493,105 @@ export const FilesManagementPage: React.FC<{ subview: string }> = ({ subview }) 
         {files.length === 0 ? (
           <p className="p-8 text-center text-xs text-slate-500">No uploaded files match this view.</p>
         ) : (
-          files.map((f) => (
-            <div key={f.id} className="flex items-center justify-between gap-4 p-4 text-xs">
-              <div>
-                <p className="font-medium text-slate-900 dark:text-slate-100">{f.originalName}</p>
-                <p className="font-mono text-[11px] text-slate-500">
-                  {f.storageNamespace || 'global'} · {f.mimeType} · {(f.sizeBytes / 1024).toFixed(1)} KB · SHA256:{' '}
-                  {f.checksumSha256.slice(0, 12)}...
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {f.mimeType.startsWith('image/') && (
+          files.map((f) => {
+            const sdkUrl = f.absoluteUrl || f.url || `/api/v1/sdk/media/${f.id}/${encodeURIComponent(f.originalName)}`;
+            return (
+              <div key={f.id} className="flex flex-wrap items-center justify-between gap-4 p-4 text-xs">
+                <div className="flex min-w-0 items-center gap-3">
+                  {f.mimeType.startsWith('image/') && f.isPublic ? (
+                    <img
+                      src={f.url || `/api/v1/sdk/media/${f.id}/${encodeURIComponent(f.originalName)}`}
+                      alt={f.originalName}
+                      className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
+                    />
+                  ) : null}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="truncate font-medium text-slate-900 dark:text-slate-100">{f.originalName}</p>
+                      <span
+                        className={`font-mono text-[10px] font-medium ${
+                          f.isPublic ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'
+                        }`}
+                      >
+                        {f.isPublic ? 'Public SDK' : 'Private'}
+                      </span>
+                    </div>
+                    <p className="font-mono text-[11px] text-slate-500">
+                      {f.storageNamespace || 'global'} · {f.mimeType} · {(f.sizeBytes / 1024).toFixed(1)} KB · SHA256:{' '}
+                      {f.checksumSha256.slice(0, 12)}...
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasPerm('files.write') && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/files/${f.id}`, {
+                          method: 'PATCH',
+                          body: JSON.stringify({ isPublic: !f.isPublic }),
+                        });
+                        pushToast({
+                          type: 'success',
+                          title: !f.isPublic ? 'Public SDK media URL enabled' : 'Asset marked private',
+                        });
+                        await loadFiles();
+                      }}
+                      className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                        f.isPublic
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300'
+                          : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {f.isPublic ? 'Public URL On' : 'Make Public'}
+                    </button>
+                  )}
+                  {f.isPublic && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(sdkUrl);
+                        pushToast({ type: 'success', title: 'Copied public SDK media URL' });
+                      }}
+                      aria-label={`Copy URL for ${f.originalName}`}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy URL
+                    </button>
+                  )}
+                  {f.mimeType.startsWith('image/') && (
+                    <button
+                      type="button"
+                      onClick={() => void openImagePreview(f.id, f.originalName)}
+                      aria-label={`Preview ${f.originalName}`}
+                      className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => void openImagePreview(f.id, f.originalName)}
-                    aria-label={`Preview ${f.originalName}`}
+                    onClick={() => void downloadWithAuth(`/files/${f.id}/download`, f.originalName)}
+                    aria-label={`Download ${f.originalName}`}
                     className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                   >
-                    <Eye className="h-3.5 w-3.5" />
+                    <Download className="h-3.5 w-3.5" />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void downloadWithAuth(`/files/${f.id}/download`, f.originalName)}
-                  aria-label={`Download ${f.originalName}`}
-                  className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </button>
-                {hasPerm('files.delete') && (
-                  <button
-                    type="button"
-                    onClick={() => setDeleteTargetId(f.id)}
-                    aria-label={`Delete ${f.originalName}`}
-                    className="rounded border border-red-200 p-1.5 text-red-600 hover:bg-red-50 dark:border-red-900"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                  {hasPerm('files.delete') && (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTargetId(f.id)}
+                      aria-label={`Delete ${f.originalName}`}
+                      className="rounded border border-red-200 p-1.5 text-red-600 hover:bg-red-50 dark:border-red-900"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
 

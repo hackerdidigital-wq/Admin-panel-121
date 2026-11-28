@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies cleanly
         run: npm ci
 
-      - name: Verify D1 SQLite migrations (39 tables, FKs, indexes)
+      - name: Verify D1 SQLite migrations (40 tables, FKs, indexes)
         run: |
           node --input-type=module -e "
             import fs from 'node:fs';
@@ -43,15 +43,16 @@ jobs:
             const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
             const tableNames = new Set(tables.map((t) => t.name));
             const indexNames = new Set(indexes.map((i) => i.name));
-            const requiredTables = ['connected_apps', 'app_announcements', 'app_remote_configs', 'app_heartbeats'];
+            const requiredTables = ['connected_apps', 'app_announcements', 'app_remote_configs', 'app_heartbeats', 'app_products'];
             const missingTables = requiredTables.filter((t) => !tableNames.has(t));
             console.log('Verified D1 migrations:', files.length, 'tables:', tables.length, 'indexes:', indexes.length);
             if (
-              tables.length !== 39 ||
-              indexes.length < 24 ||
+              tables.length !== 40 ||
+              indexes.length < 28 ||
               fkViolations.length > 0 ||
               missingTables.length > 0 ||
-              !indexNames.has('connected_apps_package_name_unique_idx')
+              !indexNames.has('connected_apps_package_name_unique_idx') ||
+              !indexNames.has('app_products_pkg_status_idx')
             ) {
               console.error({ tableCount: tables.length, indexCount: indexes.length, fkViolations, missingTables });
               process.exit(1);

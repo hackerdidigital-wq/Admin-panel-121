@@ -59,6 +59,7 @@ export const SIDEBAR_MODULES: SidebarModule[] = [
     submenus: [
       { id: 'apps-directory', label: 'Connected Apps', permission: 'apps.read' },
       { id: 'apps-connect', label: 'Connect App & SDK', permission: 'apps.manage' },
+      { id: 'apps-products', label: 'Products & Store', permission: 'apps.read' },
       { id: 'apps-users', label: 'App End-Users', permission: 'apps.read' },
       { id: 'apps-api-keys', label: 'API Keys & Scopes', permission: 'apps.keys' },
       { id: 'apps-webhooks', label: 'Webhooks', permission: 'webhooks.manage' },

@@ -1,0 +1,635 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createLocalD1Database } from '../src/db/local-d1.ts';
+import {
+  buildSdkMediaPath,
+  computeProductDiscountPercent,
+  formatProductForAdmin,
+  formatProductForSdk,
+  isProductVisibleToSdk,
+  normalizeCurrency,
+  normalizeItemType,
+  normalizeProductStatus,
+  parseProductStock,
+  resolveAbsoluteMediaUrl,
+  resolveProductPricingInput,
+  sanitizeGalleryUrls,
+  sanitizeProductImageUrl,
+  sanitizeProductMetadata,
+  sanitizeProductSlug,
+  sanitizeProductUid,
+} from '../src/lib/products.ts';
+import { handleApiRequest } from '../src/worker/app.ts';
+import type { WorkerEnv } from '../src/worker/types.ts';
+
+function createTestEnv(sqlitePath = ':memory:'): {
+  env: WorkerEnv;
+  close: () => void;
+} {
+  const { d1, raw } = createLocalD1Database(sqlitePath);
+  return {
+    env: {
+      DB: d1,
+      APP_ENV: 'test',
+    },
+    close: () => raw.close(),
+  };
+}
+
+function extractCookieValue(res: Response, name = 'aegis_session'): string {
+  const setCookie = res.headers.get('set-cookie') || '';
+  const match = setCookie.match(new RegExp(`${name}=([^;]+)`));
+  return match ? `${name}=${match[1]}` : '';
+}
+
+async function apiCall(
+  env: WorkerEnv,
+  method: string,
+  pathStr: string,
+  options: { body?: unknown; cookie?: string; headers?: Record<string, string> } = {}
+): Promise<Response> {
+  const headers = new Headers({
+    host: 'localhost:3000',
+    ...(options.headers ?? {}),
+  });
+  if (options.cookie) {
+    headers.set('cookie', options.cookie);
+  }
+  let body: string | undefined;
+  if (options.body !== undefined) {
+    headers.set('content-type', 'application/json');
+    body = JSON.stringify(options.body);
+  }
+  const req = new Request(`http://localhost:3000${pathStr}`, {
+    method,
+    headers,
+    body,
+  });
+  return handleApiRequest(req, env);
+}
+
+// 1x1 transparent PNG base64
+const SAMPLE_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+test('products pure helpers validate pricing, stock, URLs, metadata, and SDK serialization', () => {
+  assert.equal(normalizeItemType('PACKAGE'), 'package');
+  assert.equal(normalizeItemType('unknown_type'), 'product');
+  assert.equal(normalizeProductStatus('active'), 'published');
+  assert.equal(normalizeProductStatus('hidden'), 'unpublished');
+  assert.equal(normalizeCurrency(' inr '), 'INR');
+  assert.equal(normalizeCurrency('12'), 'USD');
+
+  const pricing = resolveProductPricingInput({ price: 99.99, offerPrice: 74.99 });
+  assert.equal(pricing.error, undefined);
+  assert.equal(pricing.priceCents, 9999);
+  assert.equal(pricing.offerPriceCents, 7499);
+  assert.equal(computeProductDiscountPercent(9999, 7499), 25);
+
+  const badPricing = resolveProductPricingInput({ price: 50, offerPrice: 75 });
+  assert.ok(badPricing.error);
+
+  assert.equal(parseProductStock(null), null);
+  assert.equal(parseProductStock(''), null);
+  assert.equal(parseProductStock(0), 0);
+  assert.equal(parseProductStock('15'), 15);
+
+  assert.equal(sanitizeProductUid(' Starter Pack 01! ', 'Fallback'), 'Starter_Pack_01');
+  assert.equal(sanitizeProductSlug('', 'Mega Coin Pack!'), 'mega-coin-pack');
+
+  assert.equal(sanitizeProductImageUrl('javascript:alert(1)'), '');
+  assert.equal(
+    sanitizeProductImageUrl('https://cdn.example.com/item.png'),
+    'https://cdn.example.com/item.png'
+  );
+  assert.equal(
+    sanitizeProductImageUrl('/api/v1/sdk/media/12/item.png'),
+    '/api/v1/sdk/media/12/item.png'
+  );
+  assert.equal(
+    resolveAbsoluteMediaUrl('/api/v1/sdk/media/12/item.png', 'https://panel.example.com'),
+    'https://panel.example.com/api/v1/sdk/media/12/item.png'
+  );
+
+  const gallery = sanitizeGalleryUrls([
+    'https://cdn.example.com/1.png',
+    'javascript:evil()',
+    '/api/v1/sdk/media/5/2.png',
+  ]);
+  assert.deepEqual(gallery, ['https://cdn.example.com/1.png', '/api/v1/sdk/media/5/2.png']);
+
+  const meta = sanitizeProductMetadata('{"coins":500,"__proto__":"evil"}');
+  assert.equal(meta.error, undefined);
+  assert.equal(meta.value.coins, 500);
+  assert.equal(Object.prototype.hasOwnProperty.call(meta.value, '__proto__'), false);
+
+  assert.equal(isProductVisibleToSdk('published', null), true);
+  assert.equal(isProductVisibleToSdk('draft', null), false);
+  assert.equal(isProductVisibleToSdk('unpublished', null), false);
+  assert.equal(isProductVisibleToSdk('published', new Date()), false);
+
+  const formattedSdk = formatProductForSdk(
+    {
+      id: 7,
+      appId: 1,
+      packageName: 'com.cyberking.candymindmatch',
+      productUid: 'pack_1000',
+      slug: 'pack-1000',
+      itemType: 'package',
+      name: '1000 Coins Pack',
+      description: 'Best starter offer',
+      category: 'bundles',
+      priceCents: 10000,
+      offerPriceCents: 6000,
+      offerLabel: 'HOT DEAL',
+      currency: 'USD',
+      stock: 10,
+      status: 'published',
+      imageUrl: buildSdkMediaPath(9, 'coins.png'),
+      imageFileId: 9,
+      galleryUrls: [],
+      isFeatured: true,
+      sortOrder: 1,
+      metadata: { coins: 1000 },
+      publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+      deletedAt: null,
+      createdBy: 1,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    },
+    'https://admin.example.com'
+  );
+  assert.equal(formattedSdk.price, 100);
+  assert.equal(formattedSdk.offer_price, 60);
+  assert.equal(formattedSdk.effective_price, 60);
+  assert.equal(formattedSdk.discount_percent, 40);
+  assert.equal(
+    formattedSdk.image_url,
+    'https://admin.example.com/api/v1/sdk/media/9/coins.png'
+  );
+
+  const formattedAdmin = formatProductForAdmin(
+    {
+      id: 7,
+      appId: 1,
+      packageName: 'com.cyberking.candymindmatch',
+      productUid: 'pack_1000',
+      slug: 'pack-1000',
+      itemType: 'package',
+      name: '1000 Coins Pack',
+      description: '',
+      category: 'bundles',
+      priceCents: 10000,
+      offerPriceCents: null,
+      offerLabel: '',
+      currency: 'USD',
+      stock: null,
+      status: 'draft',
+      imageUrl: '',
+      imageFileId: null,
+      galleryUrls: [],
+      isFeatured: false,
+      sortOrder: 0,
+      metadata: {},
+      publishedAt: null,
+      deletedAt: null,
+      createdBy: 1,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    },
+    'https://admin.example.com'
+  );
+  assert.equal(formattedAdmin.inStock, true);
+  assert.equal(formattedAdmin.productUid, 'pack_1000');
+});
+
+test('End-to-End Product Lifecycle, Public CORS Image Media, CMS Content Sync & Strict Multi-App Isolation', async () => {
+  const { env, close } = createTestEnv();
+  try {
+    // 1. Setup Super Admin
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(setupRes.status, 201);
+    const cookie = extractCookieValue(setupRes);
+
+    // 2. Register two independent apps: App A & App B
+    const appARes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Candy Mind Match',
+        package_name: 'com.cyberking.candymindmatch',
+        platform: 'android',
+        version_name: '2.0.0',
+        version_code: 20,
+      },
+    });
+    assert.equal(appARes.status, 201);
+    const appAData = (await appARes.json()) as {
+      app: { id: number; appUid: string; packageName: string };
+      initialApiKey: string;
+    };
+    const appAId = appAData.app.id;
+
+    const appBRes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Alpha Storefront',
+        package_name: 'com.alpha.storefront',
+        platform: 'website',
+        version_name: '1.0.0',
+      },
+    });
+    assert.equal(appBRes.status, 201);
+    const appBData = (await appBRes.json()) as {
+      app: { id: number; appUid: string; packageName: string };
+      initialApiKey: string;
+    };
+    const appBId = appBData.app.id;
+
+    // 3. Upload a real PNG image for App A with isPublic=true and a private asset with isPublic=false
+    const pubUploadRes = await apiCall(env, 'POST', '/api/files/upload', {
+      cookie,
+      body: {
+        appId: appAId,
+        filename: 'mega-bundle.png',
+        mimeType: 'image/png',
+        base64Data: SAMPLE_PNG_DATA_URL,
+        isPublic: true,
+      },
+    });
+    assert.equal(pubUploadRes.status, 201);
+    const pubUploadJson = (await pubUploadRes.json()) as {
+      file: { id: number; isPublic: boolean; url: string; sdkMediaUrl: string; absoluteUrl: string };
+    };
+    assert.equal(pubUploadJson.file.isPublic, true);
+    assert.ok(pubUploadJson.file.url.startsWith('/api/v1/sdk/media/'));
+
+    const privUploadRes = await apiCall(env, 'POST', '/api/files/upload', {
+      cookie,
+      body: {
+        appId: appAId,
+        filename: 'internal-doc.png',
+        mimeType: 'image/png',
+        base64Data: SAMPLE_PNG_DATA_URL,
+        isPublic: false,
+      },
+    });
+    assert.equal(privUploadRes.status, 201);
+    const privUploadJson = (await privUploadRes.json()) as {
+      file: { id: number; isPublic: boolean; url: string };
+    };
+    assert.equal(privUploadJson.file.isPublic, false);
+
+    // Public media serving over CORS without cookies returns PNG bytes
+    const publicMediaRes = await apiCall(env, 'GET', pubUploadJson.file.url, {
+      headers: { origin: 'https://mobile-client.example' },
+    });
+    assert.equal(publicMediaRes.status, 200);
+    assert.equal(publicMediaRes.headers.get('content-type'), 'image/png');
+    assert.equal(publicMediaRes.headers.get('access-control-allow-origin'), '*');
+    assert.ok((publicMediaRes.headers.get('content-disposition') || '').includes('inline'));
+    const pngBytes = new Uint8Array(await publicMediaRes.arrayBuffer());
+    assert.equal(pngBytes[0], 0x89); // PNG magic byte
+    assert.equal(pngBytes[1], 0x50);
+
+    // Private media blocks unauthenticated requests (403) and App B's key (403), but allows App A's key (200)
+    const privAnonRes = await apiCall(env, 'GET', privUploadJson.file.url);
+    assert.equal(privAnonRes.status, 403);
+
+    const privWrongKeyRes = await apiCall(env, 'GET', privUploadJson.file.url, {
+      headers: { 'x-app-id': appBData.app.appUid, 'x-api-key': appBData.initialApiKey },
+    });
+    assert.equal(privWrongKeyRes.status, 403);
+
+    const privRightKeyRes = await apiCall(env, 'GET', privUploadJson.file.url, {
+      headers: { 'x-app-id': appAData.app.appUid, 'x-api-key': appAData.initialApiKey },
+    });
+    assert.equal(privRightKeyRes.status, 200);
+
+    // Cross-app isolation check: App B cannot attach App A's imageFileId to its product
+    const crossAppFileAttach = await apiCall(env, 'POST', `/api/apps/${appBId}/products`, {
+      cookie,
+      body: {
+        name: 'Hijack Item',
+        price: 10,
+        imageFileId: pubUploadJson.file.id,
+      },
+    });
+    assert.equal(crossAppFileAttach.status, 403);
+
+    // 4. Create product as DRAFT on App A (attaching imageFileId + pricing + metadata + stock)
+    const createDraftRes = await apiCall(env, 'POST', `/api/apps/${appAId}/products`, {
+      cookie,
+      body: {
+        name: 'Holiday Mega Booster Pack',
+        productUid: 'booster_holiday_2026',
+        itemType: 'package',
+        category: 'bundles',
+        description: '5000 gems + ad-free weekend',
+        price: 100,
+        offerPrice: 75,
+        offerLabel: '25% LAUNCH SALE',
+        currency: 'USD',
+        stock: 25,
+        status: 'draft',
+        isFeatured: true,
+        imageFileId: pubUploadJson.file.id,
+        metadata: { coins: 5000, vip_days: 3 },
+      },
+    });
+    assert.equal(createDraftRes.status, 201);
+    const createdProduct = (
+      (await createDraftRes.json()) as {
+        product: { id: number; status: string; imageUrl: string; discountPercent: number };
+      }
+    ).product;
+    assert.equal(createdProduct.status, 'draft');
+    assert.equal(createdProduct.discountPercent, 25);
+    assert.ok(createdProduct.imageUrl.includes('/api/v1/sdk/media/'));
+
+    // Connected App SDK feed MUST NOT return draft items
+    const sdkBeforePublish = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(sdkBeforePublish.status, 200);
+    assert.equal(
+      sdkBeforePublish.headers.get('cache-control'),
+      'no-store, no-cache, must-revalidate, max-age=0'
+    );
+    const sdkBeforeJson = (await sdkBeforePublish.json()) as {
+      count: number;
+      products: unknown[];
+    };
+    assert.equal(sdkBeforeJson.count, 0);
+    assert.equal(sdkBeforeJson.products.length, 0);
+
+    // 5. Publish product -> immediately live on SDK endpoints
+    const pubRes = await apiCall(
+      env,
+      'POST',
+      `/api/apps/${appAId}/products/${createdProduct.id}/publish`,
+      { cookie, body: {} }
+    );
+    assert.equal(pubRes.status, 200);
+
+    const sdkAfterPublish = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(sdkAfterPublish.status, 200);
+    const sdkAfterJson = (await sdkAfterPublish.json()) as {
+      count: number;
+      products: Array<{
+        id: number;
+        product_id: string;
+        name: string;
+        price: number;
+        offer_price: number | null;
+        effective_price: number;
+        discount_percent: number;
+        stock: number | null;
+        image_url: string;
+        metadata: { coins?: number; vip_days?: number };
+      }>;
+    };
+    assert.equal(sdkAfterJson.count, 1);
+    const liveItem = sdkAfterJson.products[0];
+    assert.equal(liveItem.product_id, 'booster_holiday_2026');
+    assert.equal(liveItem.name, 'Holiday Mega Booster Pack');
+    assert.equal(liveItem.price, 100);
+    assert.equal(liveItem.offer_price, 75);
+    assert.equal(liveItem.effective_price, 75);
+    assert.equal(liveItem.discount_percent, 25);
+    assert.equal(liveItem.stock, 25);
+    assert.equal(liveItem.metadata.coins, 5000);
+    assert.ok(liveItem.image_url.startsWith('http://localhost:3000/api/v1/sdk/media/'));
+
+    // Fetch single product by SKU & by slug
+    const singleBySku = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products/booster_holiday_2026?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(singleBySku.status, 200);
+
+    // Strict Multi-App Isolation: App B sees 0 products and gets 404 on App A's product
+    const appBProducts = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products?package_name=com.alpha.storefront'
+    );
+    assert.equal(appBProducts.status, 200);
+    const appBJson = (await appBProducts.json()) as { count: number };
+    assert.equal(appBJson.count, 0);
+
+    const appBGetSingle = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products/booster_holiday_2026?package_name=com.alpha.storefront'
+    );
+    assert.equal(appBGetSingle.status, 404);
+
+    // 6. Edit product in Admin Panel -> updated fields sync immediately
+    const patchRes = await apiCall(
+      env,
+      'PATCH',
+      `/api/apps/${appAId}/products/${createdProduct.id}`,
+      {
+        cookie,
+        body: {
+          name: 'Holiday Ultra Booster v2',
+          price: 80,
+          offerPrice: 40,
+          stock: 10,
+        },
+      }
+    );
+    assert.equal(patchRes.status, 200);
+
+    const storeRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/store?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(storeRes.status, 200);
+    const storeJson = (await storeRes.json()) as {
+      count: number;
+      products: Array<{ name: string; price: number; offer_price: number; effective_price: number; discount_percent: number; stock: number }>;
+      offers: Array<{ name: string }>;
+      packages: Array<{ name: string }>;
+    };
+    assert.equal(storeJson.count, 1);
+    assert.equal(storeJson.products[0].name, 'Holiday Ultra Booster v2');
+    assert.equal(storeJson.products[0].price, 80);
+    assert.equal(storeJson.products[0].offer_price, 40);
+    assert.equal(storeJson.products[0].discount_percent, 50);
+    assert.equal(storeJson.products[0].stock, 10);
+    assert.equal(storeJson.offers.length, 1);
+    assert.equal(storeJson.packages.length, 1);
+
+    // 7. CMS Content sync scoped per app
+    const cmsDraftRes = await apiCall(env, 'POST', '/api/content', {
+      cookie,
+      body: {
+        appId: appAId,
+        title: 'Internal Draft Guide',
+        body: 'Draft text',
+        status: 'draft',
+      },
+    });
+    assert.equal(cmsDraftRes.status, 201);
+
+    const cmsPubRes = await apiCall(env, 'POST', '/api/content', {
+      cookie,
+      body: {
+        appId: appAId,
+        title: 'Season 2 Patch Notes',
+        body: 'Published patch notes for Candy Mind Match.',
+        status: 'published',
+      },
+    });
+    assert.equal(cmsPubRes.status, 201);
+
+    const sdkContentA = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/content?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(sdkContentA.status, 200);
+    const contentAJson = (await sdkContentA.json()) as {
+      count: number;
+      items: Array<{ title: string }>;
+    };
+    assert.equal(contentAJson.count, 1);
+    assert.equal(contentAJson.items[0].title, 'Season 2 Patch Notes');
+
+    const sdkContentB = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/content?package_name=com.alpha.storefront'
+    );
+    const contentBJson = (await sdkContentB.json()) as { count: number };
+    assert.equal(contentBJson.count, 0);
+
+    // 8. Unpublish hides product from SDK
+    const unpubRes = await apiCall(
+      env,
+      'POST',
+      `/api/apps/${appAId}/products/${createdProduct.id}/unpublish`,
+      { cookie, body: {} }
+    );
+    assert.equal(unpubRes.status, 200);
+
+    const sdkAfterUnpublish = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(((await sdkAfterUnpublish.json()) as { count: number }).count, 0);
+
+    // 9. Re-publish, create per-app backup, soft-delete (hides from SDK), restore backup
+    await apiCall(env, 'POST', `/api/apps/${appAId}/products/${createdProduct.id}/publish`, {
+      cookie,
+      body: {},
+    });
+
+    const backupRes = await apiCall(env, 'POST', '/api/database/backups', {
+      cookie,
+      body: { appId: appAId },
+    });
+    assert.equal(backupRes.status, 201);
+    const backupJson = (await backupRes.json()) as { backup: { id: number } };
+
+    const deleteRes = await apiCall(
+      env,
+      'DELETE',
+      `/api/apps/${appAId}/products/${createdProduct.id}`,
+      { cookie }
+    );
+    assert.equal(deleteRes.status, 200);
+
+    const sdkAfterDelete = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(((await sdkAfterDelete.json()) as { count: number }).count, 0);
+
+    const restoreRes = await apiCall(
+      env,
+      'POST',
+      `/api/database/backups/${backupJson.backup.id}/restore`,
+      { cookie, body: { mode: 'replace' } }
+    );
+    assert.equal(restoreRes.status, 200);
+
+    const sdkAfterRestore = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(((await sdkAfterRestore.json()) as { count: number }).count, 1);
+
+    // 10. require_sdk_key & disconnected status enforcement on storefront SDK
+    const requireKeyRes = await apiCall(env, 'PUT', `/api/apps/${appAId}/remote-config`, {
+      cookie,
+      body: { require_sdk_key: true },
+    });
+    assert.equal(requireKeyRes.status, 200);
+
+    const noKeyRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(noKeyRes.status, 401);
+
+    const withKeyRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products?package_name=com.cyberking.candymindmatch',
+      { headers: { 'x-api-key': appAData.initialApiKey } }
+    );
+    assert.equal(withKeyRes.status, 200);
+
+    const disconnectRes = await apiCall(env, 'PATCH', `/api/apps/${appAId}`, {
+      cookie,
+      body: { status: 'disconnected' },
+    });
+    assert.equal(disconnectRes.status, 200);
+
+    const whileDisconnectedRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/products?package_name=com.cyberking.candymindmatch',
+      { headers: { 'x-api-key': appAData.initialApiKey } }
+    );
+    assert.equal(whileDisconnectedRes.status, 403);
+    const disJson = (await whileDisconnectedRes.json()) as { code?: string };
+    assert.equal(disJson.code, 'APP_DISCONNECTED');
+
+    // 11. Workspace endpoint returns products and updated counts
+    const wsRes = await apiCall(env, 'GET', `/api/apps/${appAId}/workspace`, { cookie });
+    assert.equal(wsRes.status, 200);
+    const wsJson = (await wsRes.json()) as {
+      stats: { productsCount: number; publishedProductsCount: number };
+      products: Array<{ name: string }>;
+      integrationSnippets: { website: string; android: string; unity: string };
+    };
+    assert.equal(wsJson.stats.productsCount, 1);
+    assert.equal(wsJson.stats.publishedProductsCount, 1);
+    assert.equal(wsJson.products[0].name, 'Holiday Ultra Booster v2');
+    assert.ok(wsJson.integrationSnippets.website.includes('/api/v1/sdk/products'));
+    assert.ok(wsJson.integrationSnippets.android.includes('/api/v1/sdk/products'));
+    assert.ok(
+      wsJson.integrationSnippets.unity.includes('/api/v1/sdk') &&
+        wsJson.integrationSnippets.unity.includes('products?package_name')
+    );
+  } finally {
+    close();
+  }
+});

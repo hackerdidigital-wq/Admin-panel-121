@@ -214,7 +214,7 @@ async function resolveAppByPackageName(
   return legacy;
 }
 
-async function resolveSdkAppForPackageRead(
+export async function resolveSdkAppForPackageRead(
   ctx: WorkerContext
 ): Promise<
   | { ok: true; app: typeof connectedApps.$inferSelect; packageName: string }

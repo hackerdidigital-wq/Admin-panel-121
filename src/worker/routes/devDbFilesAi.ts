@@ -11,6 +11,7 @@ import {
   users,
 } from '../../db/schema.ts';
 import { computeSha256, sanitizeText } from '../../lib/security.ts';
+import { buildSdkMediaPath } from '../../lib/products.ts';
 import { isValidRepoName } from '../../lib/validation.ts';
 import { writeAuditLog } from '../audit.ts';
 import { requireAppAccess, requirePermission } from '../auth.ts';
@@ -36,6 +37,7 @@ const ALLOWED_TABLES = new Set([
   'app_modules',
   'app_collections',
   'app_records',
+  'app_products',
   'categories',
   'content_items',
   'content_versions',
@@ -63,6 +65,7 @@ const BACKUP_TABLES = [
   'app_modules',
   'app_collections',
   'app_records',
+  'app_products',
   'app_users',
   'app_events',
   'webhooks',
@@ -83,6 +86,7 @@ const APP_SCOPED_BACKUP_TABLES = new Set([
   'app_modules',
   'app_collections',
   'app_records',
+  'app_products',
   'app_users',
   'app_events',
   'webhooks',
@@ -97,6 +101,7 @@ const APP_SCOPED_BACKUP_TABLES = new Set([
 ]);
 
 const RESTORE_DELETE_ORDER = [
+  'app_products',
   'app_records',
   'app_collections',
   'app_modules',
@@ -118,6 +123,7 @@ const RESTORE_INSERT_ORDER = [
   'app_modules',
   'app_collections',
   'app_records',
+  'app_products',
   'webhooks',
   'user_app_permissions',
   'app_users',
@@ -698,8 +704,19 @@ export function registerDevDbFilesAiRoutes(router: WorkerRouter): void {
       return true;
     });
 
+    const origin = new URL(ctx.request.url).origin;
+    const enriched = filtered.map((r) => {
+      const sdkMediaUrl = buildSdkMediaPath(r.id, r.originalName);
+      return {
+        ...r,
+        url: sdkMediaUrl,
+        sdkMediaUrl,
+        absoluteUrl: `${origin}${sdkMediaUrl}`,
+      };
+    });
+
     const totalBytes = rows.reduce((sum, r) => sum + r.sizeBytes, 0);
-    return jsonResponse({ data: filtered, totalBytes });
+    return jsonResponse({ data: enriched, totalBytes });
   });
 
   router.post('/api/files/upload', async (ctx: WorkerContext) => {
@@ -787,6 +804,7 @@ export function registerDevDbFilesAiRoutes(router: WorkerRouter): void {
         mimeType: files.mimeType,
         sizeBytes: files.sizeBytes,
         category: files.category,
+        isPublic: files.isPublic,
         checksumSha256: files.checksumSha256,
         createdAt: files.createdAt,
       });
@@ -798,12 +816,66 @@ export function registerDevDbFilesAiRoutes(router: WorkerRouter): void {
       module: 'files',
       targetType: 'file',
       targetId: created[0].id,
-      details: { appId, storageNamespace, originalName, sizeBytes: bytes.byteLength, mimeType },
+      details: { appId, storageNamespace, originalName, sizeBytes: bytes.byteLength, mimeType, isPublic: created[0].isPublic },
       ipAddress: ctx.clientIp,
       userAgent: ctx.userAgent,
     });
 
-    return jsonResponse({ file: created[0] }, 201);
+    const sdkMediaUrl = buildSdkMediaPath(created[0].id, created[0].originalName);
+    const origin = new URL(ctx.request.url).origin;
+    return jsonResponse(
+      {
+        file: {
+          ...created[0],
+          url: sdkMediaUrl,
+          sdkMediaUrl,
+          absoluteUrl: `${origin}${sdkMediaUrl}`,
+        },
+      },
+      201
+    );
+  });
+
+  router.patch('/api/files/:id', async (ctx: WorkerContext) => {
+    const id = Number(ctx.params.id);
+    const rows = await ctx.db.select().from(files).where(eq(files.id, id)).limit(1);
+    const existing = rows[0];
+    if (!existing || existing.deletedAt) return errorResponse(404, 'File not found.');
+
+    const permFail = existing.appId
+      ? await requireAppAccess(ctx, existing.appId, 'files.write')
+      : await requirePermission(ctx, 'files.write');
+    if (permFail) return permFail;
+
+    const body = await readJsonBody<{ isPublic?: boolean }>(ctx.request);
+    const updated = await ctx.db
+      .update(files)
+      .set({ isPublic: body.isPublic !== undefined ? Boolean(body.isPublic) : existing.isPublic })
+      .where(eq(files.id, id))
+      .returning({
+        id: files.id,
+        appId: files.appId,
+        storageNamespace: files.storageNamespace,
+        filename: files.filename,
+        originalName: files.originalName,
+        mimeType: files.mimeType,
+        sizeBytes: files.sizeBytes,
+        category: files.category,
+        isPublic: files.isPublic,
+        checksumSha256: files.checksumSha256,
+        createdAt: files.createdAt,
+      });
+
+    const sdkMediaUrl = buildSdkMediaPath(updated[0].id, updated[0].originalName);
+    const origin = new URL(ctx.request.url).origin;
+    return jsonResponse({
+      file: {
+        ...updated[0],
+        url: sdkMediaUrl,
+        sdkMediaUrl,
+        absoluteUrl: `${origin}${sdkMediaUrl}`,
+      },
+    });
   });
 
   router.get('/api/files/:id/download', async (ctx: WorkerContext) => {

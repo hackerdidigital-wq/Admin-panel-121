@@ -537,6 +537,50 @@ export const appRecords = sqliteTable(
   ]
 );
 
+// 2d. Per-App Storefront Products, Items, Offers & Packages
+export const appProducts = sqliteTable(
+  'app_products',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    appId: integer('app_id')
+      .references(() => connectedApps.id, { onDelete: 'cascade' })
+      .notNull(),
+    packageName: text('package_name').default('').notNull(),
+    productUid: text('product_uid').notNull(),
+    slug: text('slug').notNull(),
+    itemType: text('item_type').default('product').notNull(), // product | item | offer | package | digital
+    name: text('name').notNull(),
+    description: text('description').default('').notNull(),
+    category: text('category').default('general').notNull(),
+    priceCents: integer('price_cents').default(0).notNull(),
+    offerPriceCents: integer('offer_price_cents'),
+    offerLabel: text('offer_label').default('').notNull(),
+    currency: text('currency').default('USD').notNull(),
+    stock: integer('stock'),
+    status: text('status').default('draft').notNull(), // draft | published | unpublished | deleted
+    imageUrl: text('image_url').default('').notNull(),
+    imageFileId: integer('image_file_id').references(() => files.id, { onDelete: 'set null' }),
+    galleryUrls: text('gallery_urls', { mode: 'json' }).$type<string[]>().default(sql`'[]'`).notNull(),
+    isFeatured: integer('is_featured', { mode: 'boolean' }).default(false).notNull(),
+    sortOrder: integer('sort_order').default(0).notNull(),
+    metadata: text('metadata', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    publishedAt: integer('published_at', { mode: 'timestamp_ms' }),
+    deletedAt: integer('deleted_at', { mode: 'timestamp_ms' }),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    uniqueIndex('app_products_app_uid_unique_idx').on(table.appId, table.productUid),
+    uniqueIndex('app_products_app_slug_unique_idx').on(table.appId, table.slug),
+    index('app_products_app_status_idx').on(table.appId, table.status, table.sortOrder),
+    index('app_products_pkg_status_idx').on(sql`lower(${table.packageName})`, table.status, table.category),
+  ]
+);
+
 // 3. Content Management
 export const categories = sqliteTable('categories', {
   id: integer('id').primaryKey({ autoIncrement: true }),

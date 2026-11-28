@@ -21,6 +21,7 @@ import { registerDevDbFilesAiRoutes } from './routes/devDbFilesAi.ts';
 import { registerMultiAppAndSdkRoutes } from './routes/multiAppAndSdk.ts';
 import { registerOpsAndSecurityRoutes } from './routes/opsAndSecurity.ts';
 import { registerPackageSyncRoutes } from './routes/packageSync.ts';
+import { registerProductsAndSyncRoutes } from './routes/productsAndSync.ts';
 import { registerUsersAndRolesRoutes } from './routes/usersAndRoles.ts';
 import type { WorkerContext, WorkerEnv, WorkerExecutionContext } from './types.ts';
 
@@ -33,6 +34,7 @@ function createRouter(): WorkerRouter {
   registerAuthAndDashboardRoutes(router);
   registerMultiAppAndSdkRoutes(router);
   registerPackageSyncRoutes(router);
+  registerProductsAndSyncRoutes(router);
   registerAppMasterControlRoutes(router);
   registerUsersAndRolesRoutes(router);
   registerContentAndCommsRoutes(router);

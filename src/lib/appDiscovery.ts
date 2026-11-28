@@ -629,6 +629,7 @@ export function inspectAppSpecification(input: InspectAppInput): DiscoveredCapab
   if (integrationMode === 'aegis_managed' || integrationMode === 'hybrid') {
     verifiedCapabilities.push(
       'isolated_database_collections',
+      'products_storefront_sync',
       'remote_config_and_flags',
       'end_user_management_and_bans',
       'release_and_force_update',
@@ -638,6 +639,10 @@ export function inspectAppSpecification(input: InspectAppInput): DiscoveredCapab
       'per_app_backup_restore'
     );
     discoveredEndpoints.push(
+      { method: 'GET', path: '/api/v1/sdk/products', summary: 'Live Published Products, Offers & Packages Feed', verified: true },
+      { method: 'GET', path: '/api/v1/sdk/store', summary: 'Unified Storefront + Config + Announcements Feed', verified: true },
+      { method: 'GET', path: '/api/v1/sdk/media/:id', summary: 'Public CORS Product & App Image Serving', verified: true },
+      { method: 'GET', path: '/api/v1/sdk/content', summary: 'Published CMS Content & Articles Feed', verified: true },
       { method: 'GET', path: '/api/v1/sdk/config', summary: 'Remote Config, Flags, Releases & Ads', verified: true },
       { method: 'POST', path: '/api/v1/sdk/users/sync', summary: 'Sync End-User Session & Enforce Bans', verified: true },
       { method: 'POST', path: '/api/v1/sdk/events', summary: 'Ingest App Telemetry, Errors & Ad Events', verified: true },
@@ -739,13 +744,16 @@ curl -s -X POST "${base}/api/v1/sdk/heartbeat" \\
   -H "X-API-Key: ${key}" \\
   -d '{"package_name":"${pkg}","version_name":"1.0.0","version_code":1,"platform":"${params.platform || 'android'}","status":"online","event":"app_open"}'
 
-# 2. Fetch active announcements for package_name
+# 2. Fetch published Storefront Products, Offers & Image URLs
+curl -s "${base}/api/v1/sdk/products?package_name=${pkg}"
+
+# 3. Fetch active announcements for package_name
 curl -s "${base}/api/v1/sdk/announcements?package_name=${pkg}&active=1"
 
-# 3. Fetch remote config & control flags for package_name
+# 4. Fetch remote config & control flags for package_name
 curl -s "${base}/api/v1/sdk/remote-config?package_name=${pkg}"
 
-# 4. Write a record to isolated collection "${sampleSlug}"
+# 5. Write a record to isolated collection "${sampleSlug}"
 curl -s -X POST "${base}/api/v1/sdk/data/${sampleSlug}" \\
   -H "Content-Type: application/json" \\
   -H "X-App-Id: ${uid}" \\
@@ -760,6 +768,16 @@ const AEGIS_HEADERS = {
   "X-Package-Name": "${pkg}",
   "X-API-Key": "${key}",
 };
+
+export async function fetchPublishedProducts(category?: string) {
+  const qs = new URLSearchParams({ package_name: "${pkg}" });
+  if (category) qs.set("category", category);
+  const res = await fetch(\`${base}/api/v1/sdk/products?\${qs.toString()}\`, {
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(\`Aegis products HTTP \${res.status}\`);
+  return res.json(); // { products: [{ product_id, name, price, offer_price, image_url, stock, ... }] }
+}
 
 export async function sendHeartbeat(versionName = "1.0.0", versionCode = 1) {
   const res = await fetch("${base}/api/v1/sdk/heartbeat", {
@@ -779,27 +797,38 @@ export async function sendHeartbeat(versionName = "1.0.0", versionCode = 1) {
 }
 
 export async function fetchRemoteConfig() {
-  const res = await fetch("${base}/api/v1/sdk/remote-config?package_name=${encodeURIComponent(pkg)}");
+  const res = await fetch("${base}/api/v1/sdk/remote-config?package_name=${encodeURIComponent(pkg)}", { cache: "no-store" });
   if (!res.ok) throw new Error(\`Aegis remote config HTTP \${res.status}\`);
   return res.json();
 }
 
 export async function fetchActiveAnnouncements() {
-  const res = await fetch("${base}/api/v1/sdk/announcements?package_name=${encodeURIComponent(pkg)}&active=1");
+  const res = await fetch("${base}/api/v1/sdk/announcements?package_name=${encodeURIComponent(pkg)}&active=1", { cache: "no-store" });
   return res.json();
 }
 
 export async function fetchCollectionRecords() {
-  const res = await fetch("${base}/api/v1/sdk/data/${sampleSlug}", { headers: AEGIS_HEADERS });
+  const res = await fetch("${base}/api/v1/sdk/data/${sampleSlug}", { headers: AEGIS_HEADERS, cache: "no-store" });
   return res.json();
 }`;
 
-  const android = `// Android Kotlin + OkHttp Two-Way Package Sync (${pkg})
+  const android = `// Android Kotlin + OkHttp Two-Way Package & Storefront Sync (${pkg})
 val client = OkHttpClient()
 val mediaType = "application/json; charset=utf-8".toMediaType()
 val packageName = "${pkg}"
 
-// 1. App -> Admin Panel: Register / Heartbeat app state
+// 1. Admin Panel -> App: Fetch Published Storefront Products, Offers & Image URLs
+val productsReq = Request.Builder()
+  .url("${base}/api/v1/sdk/products?package_name=$packageName")
+  .header("Cache-Control", "no-cache")
+  .build()
+client.newCall(productsReq).execute().use { resp ->
+  if (resp.isSuccessful) {
+    val productsJson = resp.body?.string() // products[].image_url loads directly in Glide/Coil
+  }
+}
+
+// 2. App -> Admin Panel: Register / Heartbeat app state
 val heartbeatJson = """
   {
     "package_name": "$packageName",
@@ -819,27 +848,17 @@ val heartbeatReq = Request.Builder()
   .build()
 client.newCall(heartbeatReq).execute().close()
 
-// 2. Admin Panel -> App: Fetch Remote Config / Kill-Switch / Maintenance Flags
+// 3. Admin Panel -> App: Fetch Remote Config / Kill-Switch / Maintenance Flags
 val remoteReq = Request.Builder()
   .url("${base}/api/v1/sdk/remote-config?package_name=$packageName")
   .build()
 client.newCall(remoteReq).execute().use { resp ->
   if (resp.isSuccessful) {
-    val configJson = resp.body?.string() // maintenance, kill_switch, banner, flags
-  }
-}
-
-// 3. Admin Panel -> App: Fetch Active Announcements
-val annReq = Request.Builder()
-  .url("${base}/api/v1/sdk/announcements?package_name=$packageName&active=1")
-  .build()
-client.newCall(annReq).execute().use { resp ->
-  if (resp.isSuccessful) {
-    val announcementsJson = resp.body?.string() // active=1 sorted by priority DESC
+    val configJson = resp.body?.string()
   }
 }`;
 
-  const unity = `// Unity C# SDK Integration (${uid})
+  const unity = `// Unity C# SDK Storefront & Telemetry Integration (${uid})
 using System.Text;
 using System.Collections;
 using UnityEngine;
@@ -847,8 +866,17 @@ using UnityEngine.Networking;
 
 public class AegisUnityClient : MonoBehaviour {
   private const string BaseUrl = "${base}/api/v1/sdk";
+  private const string PackageName = "${pkg}";
   private const string AppId = "${uid}";
   private const string ApiKey = "${key}";
+
+  public IEnumerator FetchPublishedProducts() {
+    using var req = UnityWebRequest.Get($"{BaseUrl}/products?package_name={UnityWebRequest.EscapeURL(PackageName)}");
+    yield return req.SendWebRequest();
+    if (req.result == UnityWebRequest.Result.Success) {
+      Debug.Log("Aegis Store Products: " + req.downloadHandler.text);
+    }
+  }
 
   public IEnumerator FetchConfig() {
     using var req = UnityWebRequest.Get($"{BaseUrl}/config");
@@ -872,13 +900,22 @@ public class AegisUnityClient : MonoBehaviour {
   }
 }`;
 
-  const ios = `// iOS Swift URLSession SDK Integration (${uid})
+  const ios = `// iOS Swift URLSession Storefront & SDK Integration (${uid})
 import Foundation
 
 struct AegisClient {
   static let baseURL = URL(string: "${base}/api/v1/sdk")!
+  static let packageName = "${pkg}"
   static let appId = "${uid}"
   static let apiKey = "${key}"
+
+  static func fetchPublishedProducts() async throws -> Data {
+    var comps = URLComponents(url: baseURL.appendingPathComponent("products"), resolvingAgainstBaseURL: false)!
+    comps.queryItems = [URLQueryItem(name: "package_name", value: packageName)]
+    var req = URLRequest(url: comps.url!, cachePolicy: .reloadIgnoringLocalCacheData)
+    let (data, _) = try await URLSession.shared.data(for: req)
+    return data
+  }
 
   static func fetchConfig() async throws -> Data {
     var req = URLRequest(url: baseURL.appendingPathComponent("config"))

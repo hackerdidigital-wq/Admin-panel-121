@@ -7,6 +7,7 @@ import {
   appEvents,
   appHeartbeats,
   appModules,
+  appProducts,
   appRecords,
   appReleases,
   appRemoteConfigs,
@@ -33,6 +34,11 @@ import {
   extractFirebaseMetadata,
   extractHeartbeatDeviceInfo,
 } from '../../lib/packageSync.ts';
+import {
+  buildSdkMediaPath,
+  formatProductForAdmin,
+  type ProductRowLike,
+} from '../../lib/products.ts';
 import { computeSha256, generateUid, sanitizeText } from '../../lib/security.ts';
 import { writeAuditLog } from '../audit.ts';
 import { requireAppAccess, requirePermission } from '../auth.ts';
@@ -271,6 +277,7 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
       announcementsList,
       remoteConfigRows,
       heartbeatsList,
+      productsList,
     ] = await Promise.all([
       ctx.db.select().from(appModules).where(eq(appModules.appId, appId)).orderBy(desc(appModules.updatedAt)),
       ctx.db.select().from(appCollections).where(eq(appCollections.appId, appId)).orderBy(appCollections.name),
@@ -363,6 +370,12 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         .where(eq(appHeartbeats.appId, appId))
         .orderBy(desc(appHeartbeats.lastSeenAt), desc(appHeartbeats.id))
         .limit(40),
+      ctx.db
+        .select()
+        .from(appProducts)
+        .where(and(eq(appProducts.appId, appId), sql`${appProducts.status} != 'deleted'`, sql`${appProducts.deletedAt} IS NULL`))
+        .orderBy(desc(appProducts.isFeatured), appProducts.sortOrder, desc(appProducts.updatedAt))
+        .limit(200),
     ]);
 
     const recCountMap = new Map(recordCounts.map((r) => [r.collectionId, Number(r.count)]));
@@ -402,6 +415,44 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
       integrationMode: app.integrationMode,
       backendBaseUrl: app.backendBaseUrl,
     });
+    const reqOrigin = new URL(ctx.request.url).origin;
+    const formattedProducts = productsList.map((p) =>
+      formatProductForAdmin(
+        {
+          id: p.id,
+          appId: p.appId,
+          packageName: p.packageName,
+          productUid: p.productUid,
+          slug: p.slug,
+          itemType: p.itemType,
+          name: p.name,
+          description: p.description,
+          category: p.category,
+          priceCents: p.priceCents,
+          offerPriceCents: p.offerPriceCents,
+          offerLabel: p.offerLabel,
+          currency: p.currency,
+          stock: p.stock,
+          status: p.status,
+          imageUrl: p.imageUrl,
+          imageFileId: p.imageFileId,
+          galleryUrls: Array.isArray(p.galleryUrls) ? p.galleryUrls : [],
+          isFeatured: Boolean(p.isFeatured),
+          sortOrder: p.sortOrder,
+          metadata:
+            p.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata)
+              ? p.metadata
+              : {},
+          publishedAt: p.publishedAt,
+          deletedAt: p.deletedAt,
+          createdBy: p.createdBy,
+          createdAt: p.createdAt,
+          updatedAt: p.updatedAt,
+        } satisfies ProductRowLike,
+        reqOrigin,
+        pkg
+      )
+    );
     return jsonResponse({
       app: {
         ...app,
@@ -425,12 +476,15 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         activeKeysCount: keysList.filter((k) => k.isActive).length,
         announcementsCount: announcementsList.length,
         heartbeatsCount: heartbeatsList.length,
+        productsCount: formattedProducts.length,
+        publishedProductsCount: formattedProducts.filter((p) => p.status === 'published').length,
         revenueCents: Number(txSummary[0]?.revenueCents ?? 0),
         txCount: Number(txSummary[0]?.txCount ?? 0),
         adRevenueCents: adsList.reduce((s, a) => s + a.revenueCents, 0),
       },
       modules: modulesList,
       collections: enrichedCollections,
+      products: formattedProducts,
       keys: keysList,
       endUsers: endUsersList,
       flags: flagsList.map((f) => ({
@@ -439,7 +493,15 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
       })),
       releases: releasesList,
       ads: adsList,
-      files: filesList,
+      files: filesList.map((f) => {
+        const sdkMediaUrl = buildSdkMediaPath(f.id, f.originalName);
+        return {
+          ...f,
+          url: sdkMediaUrl,
+          sdkMediaUrl,
+          absoluteUrl: `${reqOrigin}${sdkMediaUrl}`,
+        };
+      }),
       webhooks: webhooksList,
       backups: backupsList,
       recentEvents: recentEventsList,
@@ -1120,6 +1182,7 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         originalName: files.originalName,
         mimeType: files.mimeType,
         sizeBytes: files.sizeBytes,
+        isPublic: files.isPublic,
         storageNamespace: files.storageNamespace,
         checksumSha256: files.checksumSha256,
         createdAt: files.createdAt,
@@ -1129,7 +1192,18 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
       .orderBy(desc(files.createdAt))
       .limit(100);
 
-    return jsonResponse({ appUid: app.appUid, data: rows });
+    const origin = new URL(ctx.request.url).origin;
+    const enriched = rows.map((f) => {
+      const sdkMediaUrl = buildSdkMediaPath(f.id, f.originalName);
+      return {
+        ...f,
+        url: sdkMediaUrl,
+        sdkMediaUrl,
+        absoluteUrl: `${origin}${sdkMediaUrl}`,
+      };
+    });
+
+    return jsonResponse({ appUid: app.appUid, data: enriched });
   });
 
   router.post('/api/v1/sdk/storage/files', async (ctx: WorkerContext) => {
@@ -1188,7 +1262,7 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         storagePath: `d1://${storageNamespace}/${storedName}`,
         contentBase64: rawBase64,
         checksumSha256,
-        isPublic: Boolean(body.isPublic),
+        isPublic: body.isPublic !== undefined ? Boolean(body.isPublic) : mimeType.startsWith('image/'),
       })
       .returning({
         id: files.id,
@@ -1197,10 +1271,23 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         originalName: files.originalName,
         mimeType: files.mimeType,
         sizeBytes: files.sizeBytes,
+        isPublic: files.isPublic,
         checksumSha256: files.checksumSha256,
         createdAt: files.createdAt,
       });
 
-    return jsonResponse({ file: created[0] }, 201);
+    const sdkMediaUrl = buildSdkMediaPath(created[0].id, created[0].originalName);
+    const origin = new URL(ctx.request.url).origin;
+    return jsonResponse(
+      {
+        file: {
+          ...created[0],
+          url: sdkMediaUrl,
+          sdkMediaUrl,
+          absoluteUrl: `${origin}${sdkMediaUrl}`,
+        },
+      },
+      201
+    );
   });
 }
