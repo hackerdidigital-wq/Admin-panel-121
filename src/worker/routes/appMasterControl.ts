@@ -19,6 +19,7 @@ import {
   transactions,
   webhooks,
 } from '../../db/schema.ts';
+import { formatBrandingForAdmin, formatBrandingForSdk } from '../../lib/appBranding.ts';
 import {
   buildBackendNamespace,
   generateCollectionMigrationSql,
@@ -386,8 +387,9 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
 
     const pkg = app.packageName || app.packageOrDomain;
     const namespace = app.backendNamespace || buildBackendNamespace(app.slug, app.appUid);
+    const reqOrigin = new URL(ctx.request.url).origin;
     const snippets = generatePlatformIntegrationSnippets({
-      apiBaseUrl: new URL(ctx.request.url).origin,
+      apiBaseUrl: reqOrigin,
       appUid: app.appUid,
       apiKey: keysList.find((k) => k.isActive)?.keyPrefix
         ? `${keysList.find((k) => k.isActive)!.keyPrefix}...`
@@ -407,15 +409,16 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         appId: f.appId,
       })),
       latestRelease: releasesList[0] ?? null,
+      origin: reqOrigin,
     });
 
+    const branding = formatBrandingForAdmin(app, reqOrigin);
     const appFb = extractFirebaseMetadata(app.settingsJson);
     const versionCode = extractAppVersionCode(app.settingsJson);
     const connectionConfig = extractConnectionConfig(app.settingsJson, {
       integrationMode: app.integrationMode,
       backendBaseUrl: app.backendBaseUrl,
     });
-    const reqOrigin = new URL(ctx.request.url).origin;
     const formattedProducts = productsList.map((p) =>
       formatProductForAdmin(
         {
@@ -461,11 +464,14 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         backendNamespace: namespace,
         webhookSecret: undefined,
         hasWebhookSecret: Boolean(app.webhookSecret),
+        logoUrl: branding.logoUrl,
+        branding,
         firebaseProjectId: appFb.firebase_project_id,
         firebaseAppId: appFb.firebase_app_id,
         firebaseProjectNumber: appFb.firebase_project_number,
         firebaseStorageBucket: appFb.firebase_storage_bucket,
       },
+      branding,
       stats: {
         endUsersCount: endUsersList.length,
         activeUsersCount: endUsersList.filter((u) => u.status === 'active').length,
@@ -914,9 +920,13 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
     const app = appRows[0];
     if (!app) return errorResponse(404, 'Connected app not found.');
 
+    const origin = new URL(ctx.request.url).origin;
     const flags = await ctx.db.select().from(featureFlags).where(eq(featureFlags.appId, appId));
+    const sdkBranding = formatBrandingForSdk(app, origin);
     const syncPayload = {
       appUid: app.appUid,
+      appName: app.name,
+      package_name: app.packageName || app.packageOrDomain,
       status: app.status,
       maintenanceMode: app.status === 'maintenance',
       maintenanceMessage: app.maintenanceMessage,
@@ -924,6 +934,7 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
       minSupportedVersion: app.minSupportedVersion,
       forceUpdate: app.forceUpdate,
       adsEnabled: app.adsEnabled,
+      branding: sdkBranding,
       featureFlags: Object.fromEntries(
         flags.map((f) => [f.key.replace(new RegExp(`@app${appId}$`), ''), f.isEnabled])
       ),

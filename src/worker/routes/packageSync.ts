@@ -16,6 +16,7 @@ import {
   generateCollectionMigrationSql,
   inspectAppSpecification,
 } from '../../lib/appDiscovery.ts';
+import { formatBrandingForSdk } from '../../lib/appBranding.ts';
 import {
   deriveAppNameFromPackage,
   extractAppVersionCode,
@@ -91,8 +92,9 @@ export function buildRemoteConfigPayload(params: {
     appId: number | null;
   }>;
   latestRelease?: typeof appReleases.$inferSelect | null;
+  origin?: string;
 }) {
-  const { app, remoteConfig, flags, latestRelease } = params;
+  const { app, remoteConfig, flags, latestRelease, origin } = params;
   const canonicalPkg = app.packageName || app.packageOrDomain || '';
 
   const structuredFlags: Record<
@@ -175,6 +177,10 @@ export function buildRemoteConfigPayload(params: {
     },
     flags: scalarFlags,
     feature_flags: structuredFlags,
+    branding: formatBrandingForSdk(
+      { ...app, packageName: canonicalPkg },
+      origin
+    ),
     updated_at: new Date(updatedAtMs || Date.now()).toISOString(),
   };
 }
@@ -757,11 +763,13 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         .limit(1),
     ]);
 
+    const origin = new URL(ctx.request.url).origin;
     const payload = buildRemoteConfigPayload({
       app: { ...app, packageName: packageName || app.packageName },
       remoteConfig: remoteRows[0] ?? null,
       flags: flagRows,
       latestRelease: releaseRows[0] ?? null,
+      origin,
     });
 
     return jsonResponse(payload);
@@ -1022,12 +1030,14 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         .limit(1),
     ]);
 
+    const origin = new URL(ctx.request.url).origin;
     return jsonResponse({
       remoteConfig: buildRemoteConfigPayload({
         app,
         remoteConfig: remoteRows[0] ?? null,
         flags: flagRows,
         latestRelease: releaseRows[0] ?? null,
+        origin,
       }),
     });
   });
@@ -1249,11 +1259,13 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         .limit(1),
     ]);
 
+    const origin = new URL(ctx.request.url).origin;
     const payload = buildRemoteConfigPayload({
       app: updatedApp,
       remoteConfig: savedRemoteRows[0],
       flags: flagRows,
       latestRelease: releaseRows[0] ?? null,
+      origin,
     });
 
     await writeAuditLog(ctx.db, {

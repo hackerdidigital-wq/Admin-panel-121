@@ -24,6 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { AppBrandingTab, type AppBrandingPayload } from '../components/apps/AppBrandingTab';
 import { AppProductsTab, type AppProductItem } from '../components/apps/AppProductsTab';
 import { useToast } from '../components/common/Toast';
 import { useAppScope, type ConnectedAppRecord } from '../contexts/AppScopeContext';
@@ -87,6 +88,7 @@ interface WorkspaceResponse {
     };
     enabledModules?: string[];
   };
+  branding?: AppBrandingPayload;
   stats: {
     endUsersCount: number;
     activeUsersCount: number;
@@ -273,6 +275,7 @@ interface WorkspaceResponse {
 
 type WorkspaceTab =
   | 'overview'
+  | 'branding'
   | 'products'
   | 'announcements'
   | 'collections'
@@ -311,6 +314,7 @@ export const AppWorkspacePage: React.FC<{
   // Sync & quick controls
   const [syncingControls, setSyncingControls] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  const [editAppName, setEditAppName] = useState('');
   const [editPackageName, setEditPackageName] = useState('');
   const [editVersion, setEditVersion] = useState('');
   const [editVersionCode, setEditVersionCode] = useState('1');
@@ -424,6 +428,7 @@ export const AppWorkspacePage: React.FC<{
     try {
       const data = await apiRequest<WorkspaceResponse>(`/apps/${appId}/workspace`);
       setWorkspace(data);
+      setEditAppName(data.app.name || '');
       setEditPackageName(data.app.packageName || data.app.packageOrDomain || '');
       setEditVersion(data.app.currentVersion);
       setEditVersionCode(String(data.app.versionCode ?? data.remoteConfig?.version_gate?.version_code ?? 1));
@@ -637,6 +642,7 @@ export const AppWorkspacePage: React.FC<{
       await apiRequest(`/apps/${app.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
+          name: editAppName.trim() || app.name,
           package_name: editPackageName.trim(),
           version_name: editVersion,
           version_code: Math.max(1, Math.floor(Number(editVersionCode) || 1)),
@@ -1071,7 +1077,7 @@ export const AppWorkspacePage: React.FC<{
   };
 
   const handleRunSdkVerifier = async (
-    endpoint: 'config' | 'data' | 'announcements' | 'remote-config' | 'products' | 'store'
+    endpoint: 'config' | 'data' | 'announcements' | 'remote-config' | 'branding' | 'products' | 'store'
   ) => {
     const keyToUse = testSdkKey.trim();
     if ((endpoint === 'config' || endpoint === 'data') && !keyToUse) {
@@ -1088,11 +1094,13 @@ export const AppWorkspacePage: React.FC<{
           ? `/api/v1/sdk/announcements?package_name=${encodedPkg}&active=1`
           : endpoint === 'remote-config'
             ? `/api/v1/sdk/remote-config?package_name=${encodedPkg}`
-            : endpoint === 'products'
-              ? `/api/v1/sdk/products?package_name=${encodedPkg}`
-              : endpoint === 'store'
-                ? `/api/v1/sdk/store?package_name=${encodedPkg}`
-                : `/api/v1/sdk/data/${activeCollectionSlug || collections[0]?.slug || 'leaderboard'}`;
+            : endpoint === 'branding'
+              ? `/api/v1/sdk/branding?package_name=${encodedPkg}`
+              : endpoint === 'products'
+                ? `/api/v1/sdk/products?package_name=${encodedPkg}`
+                : endpoint === 'store'
+                  ? `/api/v1/sdk/store?package_name=${encodedPkg}`
+                  : `/api/v1/sdk/data/${activeCollectionSlug || collections[0]?.slug || 'leaderboard'}`;
     try {
       const reqHeaders: Record<string, string> = {
         'X-Package-Name': canonicalPackageName,
@@ -1126,6 +1134,7 @@ export const AppWorkspacePage: React.FC<{
 
   const tabItems: Array<{ id: WorkspaceTab; label: string }> = [
     { id: 'overview', label: 'Overview & Controls' },
+    { id: 'branding', label: 'Branding & Appearance' },
     { id: 'products', label: `Products & Store (${stats.productsCount ?? products.length})` },
     { id: 'announcements', label: `Announcements & Remote (${announcements.length})` },
     { id: 'collections', label: `Collections & Backend (${collections.length})` },
@@ -1149,9 +1158,18 @@ export const AppWorkspacePage: React.FC<{
             <ArrowLeft className="h-3.5 w-3.5" />
             Apps Directory
           </button>
-          <h1 className="font-display text-2xl font-semibold text-slate-900 dark:text-slate-100">
-            {app.name}
-          </h1>
+          <div className="flex items-center gap-3">
+            {(workspace.branding?.logoUrl || app.logoUrl) && (
+              <img
+                src={workspace.branding?.logoUrl || app.logoUrl}
+                alt={`${app.name} logo`}
+                className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
+              />
+            )}
+            <h1 className="font-display text-2xl font-semibold text-slate-900 dark:text-slate-100">
+              {app.name}
+            </h1>
+          </div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-slate-500 dark:text-slate-400">
             <span className="capitalize">{app.platform}</span>
             <span aria-hidden="true">·</span>
@@ -1361,14 +1379,25 @@ export const AppWorkspacePage: React.FC<{
               <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                 App Runtime Configuration &amp; External Backend Hook
               </h2>
-              <div className="text-xs">
-                <label className="block font-medium">Package Name (package_name) or Domain</label>
-                <input
-                  value={editPackageName}
-                  onChange={(e) => setEditPackageName(e.target.value)}
-                  placeholder="com.company.myapp"
-                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
-                />
+              <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                <div>
+                  <label className="block font-medium">App Name</label>
+                  <input
+                    value={editAppName}
+                    onChange={(e) => setEditAppName(e.target.value)}
+                    placeholder="My Connected App"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium">Package Name (package_name) or Domain</label>
+                  <input
+                    value={editPackageName}
+                    onChange={(e) => setEditPackageName(e.target.value)}
+                    placeholder="com.company.myapp"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-3 text-xs">
                 <div>
@@ -2187,6 +2216,23 @@ export const AppWorkspacePage: React.FC<{
             </div>
           </section>
         </div>
+      )}
+
+      {/* TAB 1B: BRANDING, LOGO, HOME/LOADING SCREEN & LIGHT/DARK THEME */}
+      {tab === 'branding' && (
+        <AppBrandingTab
+          appId={app.id}
+          appName={app.name}
+          appUid={app.appUid}
+          packageName={canonicalPackageName}
+          initialBranding={workspace.branding || null}
+          canManage={hasPerm('apps.manage') || canManageAppScoped}
+          canUploadFiles={hasPerm('files.write')}
+          onBrandingSaved={async () => {
+            await loadWorkspace(true);
+            await refreshApps();
+          }}
+        />
       )}
 
       {/* TAB 1A: STOREFRONT PRODUCTS, OFFERS & PACKAGES */}
@@ -3248,6 +3294,14 @@ export const AppWorkspacePage: React.FC<{
                 >
                   <Zap className="h-3.5 w-3.5" />
                   Test GET /sdk/products
+                </button>
+                <button
+                  type="button"
+                  disabled={sdkRunning}
+                  onClick={() => void handleRunSdkVerifier('branding')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 font-medium hover:bg-slate-50 dark:border-slate-700"
+                >
+                  Test GET /sdk/branding
                 </button>
                 <button
                   type="button"

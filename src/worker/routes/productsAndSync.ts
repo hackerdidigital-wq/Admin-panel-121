@@ -11,6 +11,7 @@ import {
   files,
 } from '../../db/schema.ts';
 import { ensureSystemSeeded } from '../../db/seed.ts';
+import { formatBrandingForSdk } from '../../lib/appBranding.ts';
 import {
   buildSdkMediaPath,
   formatProductForAdmin,
@@ -1161,6 +1162,11 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
     const packages = products.filter((p) => p.item_type === 'package');
     const categoriesList = Array.from(new Set(products.map((p) => p.category).filter(Boolean))).sort();
 
+    const sdkBranding = formatBrandingForSdk(
+      { ...app, packageName: packageName || app.packageName },
+      origin
+    );
+
     return jsonResponse({
       ok: true,
       app: {
@@ -1170,6 +1176,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         package_name: packageName,
         platform: app.platform,
         status: app.status,
+        logo_url: sdkBranding.logo_url,
       },
       count: products.length,
       categories: categoriesList,
@@ -1177,11 +1184,13 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       offers,
       packages,
       announcements: announcementsRows.map((a) => formatAnnouncementRow(a, packageName)),
+      branding: sdkBranding,
       remote_config: buildRemoteConfigPayload({
         app,
         remoteConfig: rcRows[0] ?? null,
         flags: flagsList,
         latestRelease: releasesList[0] ?? null,
+        origin,
       }),
       synced_at: new Date().toISOString(),
     });

@@ -17,6 +17,8 @@ export interface ConnectedAppRecord {
   minSupportedVersion: string;
   forceUpdate: boolean;
   maintenanceMessage: string;
+  logoUrl?: string;
+  branding?: Record<string, unknown>;
   admobAppId: string;
   adsEnabled: boolean;
   firebaseProjectId?: string;

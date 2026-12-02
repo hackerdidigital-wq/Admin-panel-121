@@ -13,6 +13,7 @@ import {
   withSecurityHeaders,
 } from './http.ts';
 import { WorkerRouter } from './router.ts';
+import { registerAppBrandingRoutes } from './routes/appBranding.ts';
 import { registerAppMasterControlRoutes } from './routes/appMasterControl.ts';
 import { registerAuthAndDashboardRoutes } from './routes/authAndDashboard.ts';
 import { registerCommerceAndAppRoutes } from './routes/commerceAndApp.ts';
@@ -34,6 +35,7 @@ function createRouter(): WorkerRouter {
   registerAuthAndDashboardRoutes(router);
   registerMultiAppAndSdkRoutes(router);
   registerPackageSyncRoutes(router);
+  registerAppBrandingRoutes(router);
   registerProductsAndSyncRoutes(router);
   registerAppMasterControlRoutes(router);
   registerUsersAndRolesRoutes(router);

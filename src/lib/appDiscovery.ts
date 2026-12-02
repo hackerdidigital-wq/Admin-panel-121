@@ -744,16 +744,19 @@ curl -s -X POST "${base}/api/v1/sdk/heartbeat" \\
   -H "X-API-Key: ${key}" \\
   -d '{"package_name":"${pkg}","version_name":"1.0.0","version_code":1,"platform":"${params.platform || 'android'}","status":"online","event":"app_open"}'
 
-# 2. Fetch published Storefront Products, Offers & Image URLs
+# 2. Fetch live App Branding (name, logo, home photo, splash screen, light/dark theme, links)
+curl -s "${base}/api/v1/sdk/branding?package_name=${pkg}"
+
+# 3. Fetch published Storefront Products, Offers & Image URLs
 curl -s "${base}/api/v1/sdk/products?package_name=${pkg}"
 
-# 3. Fetch active announcements for package_name
+# 4. Fetch active announcements for package_name
 curl -s "${base}/api/v1/sdk/announcements?package_name=${pkg}&active=1"
 
-# 4. Fetch remote config & control flags for package_name
+# 5. Fetch remote config & control flags for package_name
 curl -s "${base}/api/v1/sdk/remote-config?package_name=${pkg}"
 
-# 5. Write a record to isolated collection "${sampleSlug}"
+# 6. Write a record to isolated collection "${sampleSlug}"
 curl -s -X POST "${base}/api/v1/sdk/data/${sampleSlug}" \\
   -H "Content-Type: application/json" \\
   -H "X-App-Id: ${uid}" \\
@@ -768,6 +771,14 @@ const AEGIS_HEADERS = {
   "X-Package-Name": "${pkg}",
   "X-API-Key": "${key}",
 };
+
+export async function fetchAppBranding() {
+  const res = await fetch("${base}/api/v1/sdk/branding?package_name=${encodeURIComponent(pkg)}", {
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(\`Aegis branding HTTP \${res.status}\`);
+  return res.json(); // { app_name, logo_url, home_image_url, splash_image_url, theme_mode, colors, splash, links }
+}
 
 export async function fetchPublishedProducts(category?: string) {
   const qs = new URLSearchParams({ package_name: "${pkg}" });
@@ -812,12 +823,23 @@ export async function fetchCollectionRecords() {
   return res.json();
 }`;
 
-  const android = `// Android Kotlin + OkHttp Two-Way Package & Storefront Sync (${pkg})
+  const android = `// Android Kotlin + OkHttp Two-Way Package, Branding & Storefront Sync (${pkg})
 val client = OkHttpClient()
 val mediaType = "application/json; charset=utf-8".toMediaType()
 val packageName = "${pkg}"
 
-// 1. Admin Panel -> App: Fetch Published Storefront Products, Offers & Image URLs
+// 1. Admin Panel -> App: Fetch App Name, Logo, Home Photo, Splash Screen & Light/Dark Theme
+val brandingReq = Request.Builder()
+  .url("${base}/api/v1/sdk/branding?package_name=$packageName")
+  .header("Cache-Control", "no-cache")
+  .build()
+client.newCall(brandingReq).execute().use { resp ->
+  if (resp.isSuccessful) {
+    val brandingJson = resp.body?.string() // logo_url, home_image_url, splash_image_url, theme_mode, colors
+  }
+}
+
+// 2. Admin Panel -> App: Fetch Published Storefront Products, Offers & Image URLs
 val productsReq = Request.Builder()
   .url("${base}/api/v1/sdk/products?package_name=$packageName")
   .header("Cache-Control", "no-cache")
@@ -828,7 +850,7 @@ client.newCall(productsReq).execute().use { resp ->
   }
 }
 
-// 2. App -> Admin Panel: Register / Heartbeat app state
+// 3. App -> Admin Panel: Register / Heartbeat app state
 val heartbeatJson = """
   {
     "package_name": "$packageName",
@@ -848,7 +870,7 @@ val heartbeatReq = Request.Builder()
   .build()
 client.newCall(heartbeatReq).execute().close()
 
-// 3. Admin Panel -> App: Fetch Remote Config / Kill-Switch / Maintenance Flags
+// 4. Admin Panel -> App: Fetch Remote Config / Kill-Switch / Maintenance Flags
 val remoteReq = Request.Builder()
   .url("${base}/api/v1/sdk/remote-config?package_name=$packageName")
   .build()

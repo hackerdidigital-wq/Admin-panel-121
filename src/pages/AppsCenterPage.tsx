@@ -2513,21 +2513,33 @@ export const AppsCenterPage: React.FC<{
               const isScoped = selectedAppId === app.id;
               return (
                 <div key={app.id} className="flex flex-wrap items-center justify-between gap-4 p-4 text-xs">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {app.name}
-                      </span>
-                      <span className="text-slate-500 capitalize">
-                        {app.platform} · v{app.currentVersion} (code {app.versionCode ?? 1}) · {app.status}
-                        {app.syncStatus ? ` · sync:${app.syncStatus}` : ''}
-                      </span>
-                      {isScoped && (
-                        <span className="font-medium text-blue-600 dark:text-blue-400">
-                          · Active Scope
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    {app.logoUrl ? (
+                      <img
+                        src={app.logoUrl}
+                        alt={`${app.name} logo`}
+                        className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
+                      />
+                    ) : (
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 font-display text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        {app.name.slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {app.name}
                         </span>
-                      )}
-                    </div>
+                        <span className="text-slate-500 capitalize">
+                          {app.platform} · v{app.currentVersion} (code {app.versionCode ?? 1}) · {app.status}
+                          {app.syncStatus ? ` · sync:${app.syncStatus}` : ''}
+                        </span>
+                        {isScoped && (
+                          <span className="font-medium text-blue-600 dark:text-blue-400">
+                            · Active Scope
+                          </span>
+                        )}
+                      </div>
                     <p className="mt-1 font-mono text-[11px] text-slate-500">
                       {(app.packageName || app.packageOrDomain) ? `${app.packageName || app.packageOrDomain} · ` : ''}
                       {app.firebaseProjectId ? `fb:${app.firebaseProjectId} · ` : ''}
@@ -2535,6 +2547,7 @@ export const AppsCenterPage: React.FC<{
                       {app.stats.totalUsers} users ({app.stats.bannedUsers} banned) · {app.stats.activeKeysCount} active keys ·{' '}
                       Ads ${(app.stats.adRevenueCents / 100).toFixed(2)} · {app.stats.errors24h} errors
                     </p>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">

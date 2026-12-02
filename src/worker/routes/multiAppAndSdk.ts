@@ -31,6 +31,7 @@ import {
   type CollectionFieldSpec,
   type IntegrationMode,
 } from '../../lib/appDiscovery.ts';
+import { formatBrandingForAdmin, formatBrandingForSdk } from '../../lib/appBranding.ts';
 import { toCsv } from '../../lib/csv.ts';
 import {
   derivePackageNameFromInput,
@@ -402,17 +403,20 @@ export async function authenticateSdkRequest(
   return { ok: true, app, apiKeyRow };
 }
 
-function formatAppRecord(app: typeof connectedApps.$inferSelect) {
+function formatAppRecord(app: typeof connectedApps.$inferSelect, origin?: string) {
   const fb = extractFirebaseMetadata(app.settingsJson);
   const connectionConfig = extractConnectionConfig(app.settingsJson, {
     integrationMode: app.integrationMode,
     backendBaseUrl: app.backendBaseUrl,
   });
   const versionCode = extractAppVersionCode(app.settingsJson);
+  const branding = formatBrandingForAdmin(app, origin);
   return {
     ...app,
     webhookSecret: undefined,
     hasWebhookSecret: Boolean(app.webhookSecret),
+    logoUrl: branding.logoUrl,
+    branding,
     versionCode,
     connectionConfig,
     firebaseProjectId: fb.firebase_project_id,
@@ -598,8 +602,9 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
           if (u.status === 'banned') bannedUsers += c;
         }
       }
+      const reqOrigin = new URL(ctx.request.url).origin;
       return {
-        ...formatAppRecord(app),
+        ...formatAppRecord(app, reqOrigin),
         stats: {
           totalUsers,
           activeUsers,
@@ -714,9 +719,10 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
     const keyCountMap = new Map(keyCounts.map((r) => [r.appId, Number(r.count)]));
     const total = Number(totalRows[0]?.count ?? 0);
 
+    const reqOrigin = new URL(ctx.request.url).origin;
     return jsonResponse({
       data: apps.map((a) => ({
-        ...formatAppRecord(a),
+        ...formatAppRecord(a, reqOrigin),
         endUsersCount: userCountMap.get(a.id) ?? 0,
         activeKeysCount: keyCountMap.get(a.id) ?? 0,
       })),
@@ -1097,11 +1103,12 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       userAgent: ctx.userAgent,
     });
 
+    const reqOrigin = new URL(ctx.request.url).origin;
     return {
       ok: true,
       status: 201,
       payload: {
-        app: formatAppRecord(app),
+        app: formatAppRecord(app, reqOrigin),
         initialApiKey,
         initialKeyRecord,
         provisionedCollections,
@@ -1236,7 +1243,7 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       ]);
 
     return jsonResponse({
-      app: formatAppRecord(app),
+      app: formatAppRecord(app, new URL(ctx.request.url).origin),
       stats: {
         endUsersCount: Number(endUsersCount[0]?.c ?? 0),
         activeUsersCount: Number(activeUsersCount[0]?.c ?? 0),
@@ -1441,7 +1448,10 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
           : existing.enabledModules,
         settingsJson: withConnectionSettings(
           body.settingsJson && typeof body.settingsJson === 'object'
-            ? body.settingsJson
+            ? {
+                ...((existing.settingsJson as Record<string, unknown>) || {}),
+                ...(body.settingsJson as Record<string, unknown>),
+              }
             : existing.settingsJson,
           {
             versionCode:
@@ -1526,7 +1536,7 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
     }
 
     return jsonResponse({
-      app: formatAppRecord(updated[0]),
+      app: formatAppRecord(updated[0], new URL(ctx.request.url).origin),
     });
   });
 
@@ -2535,11 +2545,14 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
     }
 
     const pkg = app.packageName || app.packageOrDomain;
+    const reqOrigin = new URL(ctx.request.url).origin;
+    const sdkBranding = formatBrandingForSdk({ ...app, packageName: pkg }, reqOrigin);
     const remotePayload = buildRemoteConfigPayload({
       app,
       remoteConfig: remoteConfigRows[0] ?? null,
       flags,
       latestRelease: latestRelease[0] ?? null,
+      origin: reqOrigin,
     });
 
     return jsonResponse({
@@ -2551,6 +2564,8 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
         platform: app.platform,
         packageName: app.packageName,
         package_name: pkg,
+        logoUrl: sdkBranding.logo_url,
+        logo_url: sdkBranding.logo_url,
         backendNamespace: app.backendNamespace,
         integrationMode: app.integrationMode,
         status: app.status,
@@ -2561,6 +2576,7 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
         minSupportedVersion: latestRelease[0]?.minSupportedVersion || app.minSupportedVersion,
         forceUpdate: latestRelease[0]?.forceUpdate ?? app.forceUpdate,
       },
+      branding: sdkBranding,
       ads: {
         enabled: app.adsEnabled,
         admobAppId: app.admobAppId,
