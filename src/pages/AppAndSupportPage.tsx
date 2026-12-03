@@ -43,7 +43,8 @@ export const AppManagementPage: React.FC<{ subview: string }> = ({ subview }) =>
   const [flagRollout, setFlagRollout] = useState('100');
   // Release form
   const [relVersion, setRelVersion] = useState('1.1.0');
-  const [relMin, setRelMin] = useState('1.0.0');
+  const [relVersionCode, setRelVersionCode] = useState('');
+  const [relMin, setRelMin] = useState('1.1.0');
   const [relPlatform, setRelPlatform] = useState('android');
   const [relNotes, setRelNotes] = useState('');
   const [forceUpdate, setForceUpdate] = useState(false);
@@ -142,6 +143,9 @@ export const AppManagementPage: React.FC<{ subview: string }> = ({ subview }) =>
         method: 'POST',
         body: JSON.stringify({
           version: relVersion,
+          versionCode: relVersionCode.trim()
+            ? Math.max(1, Math.floor(Number(relVersionCode)))
+            : undefined,
           minSupportedVersion: relMin,
           platform: selectedApp?.platform || relPlatform,
           releaseNotes: relNotes,
@@ -150,6 +154,7 @@ export const AppManagementPage: React.FC<{ subview: string }> = ({ subview }) =>
         }),
       });
       setRelNotes('');
+      setRelVersionCode('');
       pushToast({ type: 'success', title: `Release ${relVersion} published` });
       await loadApp();
       await refreshApps();
@@ -302,12 +307,21 @@ export const AppManagementPage: React.FC<{ subview: string }> = ({ subview }) =>
               <h2 className="font-display text-sm font-semibold">Release & Version Control</h2>
               {hasPerm('app.manage') && (
                 <form onSubmit={publishRelease} className="mt-3 space-y-2.5 text-xs">
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     <input
                       required
                       value={relVersion}
                       onChange={(e) => setRelVersion(e.target.value)}
                       placeholder="Version (1.2.0)"
+                      className="h-9 rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={relVersionCode}
+                      onChange={(e) => setRelVersionCode(e.target.value)}
+                      placeholder="Version code"
+                      aria-label="Release Version Code"
                       className="h-9 rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                     />
                     <input

@@ -175,6 +175,12 @@ export function sanitizeProductImageUrl(raw: unknown): string {
   try {
     const parsed = new URL(cleaned);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      if (
+        parsed.pathname.startsWith('/api/v1/sdk/media/') ||
+        parsed.pathname.startsWith('/api/files/')
+      ) {
+        return `${parsed.pathname}${parsed.search}`.replace(/\s+/g, '');
+      }
       return parsed.toString();
     }
   } catch {
@@ -186,6 +192,19 @@ export function sanitizeProductImageUrl(raw: unknown): string {
 export function resolveAbsoluteMediaUrl(rawUrl: string, origin?: string): string {
   if (!rawUrl) return '';
   if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+    if (origin) {
+      try {
+        const parsed = new URL(rawUrl);
+        if (
+          parsed.pathname.startsWith('/api/v1/sdk/media/') ||
+          parsed.pathname.startsWith('/api/files/')
+        ) {
+          return `${origin.replace(/\/+$/, '')}${parsed.pathname}${parsed.search}`;
+        }
+      } catch {
+        // Keep original URL if parsing fails
+      }
+    }
     return rawUrl;
   }
   if (rawUrl.startsWith('/') && origin) {

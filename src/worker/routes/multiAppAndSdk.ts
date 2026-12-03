@@ -8,6 +8,7 @@ import {
   appEvents,
   appHeartbeats,
   appModules,
+  appProducts,
   appReleases,
   appRemoteConfigs,
   appUsers,
@@ -1494,9 +1495,33 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
           .set({ packageName: effectivePkg })
           .where(eq(appHeartbeats.appId, id))
           .catch(() => {}),
+        ctx.db
+          .update(appProducts)
+          .set({ packageName: effectivePkg })
+          .where(eq(appProducts.appId, id))
+          .catch(() => {}),
       ]);
     }
-    if (nextStatus !== existing.status || nextMaintenanceMessage !== existing.maintenanceMessage) {
+
+    const configChanged =
+      nextStatus !== existing.status ||
+      nextMaintenanceMessage !== existing.maintenanceMessage ||
+      nextVersionRaw !== undefined ||
+      nextVersionCodeRaw !== undefined ||
+      body.minSupportedVersion !== undefined ||
+      typeof body.forceUpdate === 'boolean' ||
+      typeof body.adsEnabled === 'boolean' ||
+      body.admobAppId !== undefined ||
+      Boolean(
+        body.connection_config ??
+          body.connectionConfig ??
+          body.firebase_project_id ??
+          body.firebase_app_id ??
+          body.firebaseProjectId ??
+          body.firebaseAppId
+      );
+
+    if (configChanged) {
       await ctx.db
         .update(appRemoteConfigs)
         .set({
@@ -1531,6 +1556,22 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
         id,
         'app.status_changed',
         { previousStatus: existing.status, status: nextStatus, appName: updated[0].name },
+        updated[0].appUid
+      );
+    }
+
+    if (configChanged) {
+      await dispatchWebhooksForEvent(
+        ctx,
+        id,
+        'app.remote_config_updated',
+        {
+          package_name: effectivePkg,
+          version_name: updated[0].currentVersion,
+          version_code: extractAppVersionCode(updated[0].settingsJson),
+          status: updated[0].status,
+          ads_enabled: updated[0].adsEnabled,
+        },
         updated[0].appUid
       );
     }
@@ -2572,9 +2613,11 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
         maintenanceMode: remotePayload.maintenance,
         killSwitch: remotePayload.kill_switch,
         maintenanceMessage: remotePayload.maintenance_message,
-        currentVersion: latestRelease[0]?.version || app.currentVersion,
-        minSupportedVersion: latestRelease[0]?.minSupportedVersion || app.minSupportedVersion,
-        forceUpdate: latestRelease[0]?.forceUpdate ?? app.forceUpdate,
+        currentVersion: remotePayload.version_gate.current_version,
+        versionCode: remotePayload.version_gate.version_code,
+        version_code: remotePayload.version_gate.version_code,
+        minSupportedVersion: remotePayload.version_gate.min_supported_version,
+        forceUpdate: remotePayload.version_gate.force_update,
       },
       branding: sdkBranding,
       ads: {

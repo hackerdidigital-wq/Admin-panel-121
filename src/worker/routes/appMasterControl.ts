@@ -388,6 +388,7 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
     const pkg = app.packageName || app.packageOrDomain;
     const namespace = app.backendNamespace || buildBackendNamespace(app.slug, app.appUid);
     const reqOrigin = new URL(ctx.request.url).origin;
+    const versionCode = extractAppVersionCode(app.settingsJson);
     const snippets = generatePlatformIntegrationSnippets({
       apiBaseUrl: reqOrigin,
       appUid: app.appUid,
@@ -396,6 +397,8 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         : 'aegis_live_YOUR_API_KEY',
       platform: app.platform,
       packageName: pkg,
+      versionName: app.currentVersion,
+      versionCode,
       collections: enrichedCollections.map((c) => ({ slug: c.slug, name: c.name })),
     });
 
@@ -414,7 +417,6 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
 
     const branding = formatBrandingForAdmin(app, reqOrigin);
     const appFb = extractFirebaseMetadata(app.settingsJson);
-    const versionCode = extractAppVersionCode(app.settingsJson);
     const connectionConfig = extractConnectionConfig(app.settingsJson, {
       integrationMode: app.integrationMode,
       backendBaseUrl: app.backendBaseUrl,

@@ -26,16 +26,16 @@ interface ConnectAppModalProps {
   onOpenWorkspace: (appId: number) => void;
 }
 
-const SAMPLE_CONNECTION_JSON = JSON.stringify(
+const DEFAULT_CONNECTION_TEMPLATE = JSON.stringify(
   {
-    app_name: 'Sample Android App',
-    package_name: 'com.company.myapp',
-    version_name: '1.0.0',
+    app_name: '',
+    package_name: 'com.yourcompany.yourapp',
+    version_name: '1.1.0',
     version_code: 1,
     connection_config: {
-      firebase_project_id: 'my-firebase-project',
-      firebase_app_id: '1:123456789012:android:abc123def456',
-      auth_mode: 'firebase',
+      firebase_project_id: '',
+      firebase_app_id: '',
+      auth_mode: 'package_name',
       require_sdk_key: false,
     },
   },
@@ -58,7 +58,7 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
   const [appName, setAppName] = useState('');
   const [packageName, setPackageName] = useState('');
   const [platform, setPlatform] = useState('android');
-  const [versionName, setVersionName] = useState('1.0.0');
+  const [versionName, setVersionName] = useState('1.1.0');
   const [versionCode, setVersionCode] = useState('1');
   const [connectionConfigText, setConnectionConfigText] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -459,9 +459,9 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
                         setConnectionConfigText(
                           JSON.stringify(
                             {
-                              firebase_project_id: 'my-firebase-project',
-                              firebase_app_id: '1:123456789012:android:abc123def456',
-                              auth_mode: 'firebase',
+                              firebase_project_id: '',
+                              firebase_app_id: '',
+                              auth_mode: 'package_name',
                               require_sdk_key: false,
                             },
                             null,
@@ -471,7 +471,7 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
                       }
                       className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
                     >
-                      Insert Connection Config Example
+                      Insert Connection Config Template
                     </button>
                   </div>
                   <textarea
@@ -479,7 +479,7 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
                     rows={4}
                     value={connectionConfigText}
                     onChange={(e) => setConnectionConfigText(e.target.value)}
-                    placeholder='{"firebase_project_id":"my-firebase-project","firebase_app_id":"1:123456789012:android:abc123def456","require_sdk_key":false,"auth_mode":"package_name"}'
+                    placeholder='{"firebase_project_id":"","firebase_app_id":"","require_sdk_key":false,"auth_mode":"package_name"}'
                     className="mt-1 w-full rounded-lg border border-slate-200 p-2.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
                   />
                   <p className="mt-1 text-[11px] text-slate-500">
@@ -520,7 +520,7 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
                   </label>
                   <button
                     type="button"
-                    onClick={() => handleQuickJsonChange(SAMPLE_CONNECTION_JSON)}
+                    onClick={() => handleQuickJsonChange(DEFAULT_CONNECTION_TEMPLATE)}
                     className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
                   >
                     Insert Connection JSON Template
@@ -531,7 +531,7 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
                   rows={7}
                   value={quickJsonText}
                   onChange={(e) => handleQuickJsonChange(e.target.value)}
-                  placeholder='{"app_name":"My App","package_name":"com.company.myapp","version_name":"1.0.0","version_code":1,"connection_config":{"firebase_project_id":"my-firebase-project","firebase_app_id":"1:123456789012:android:abc123def456"}}'
+                  placeholder='{"app_name":"Your App Name","package_name":"com.yourcompany.app","version_name":"1.1.0","version_code":1,"connection_config":{"firebase_project_id":"","firebase_app_id":""}}'
                   className="w-full rounded-lg border border-slate-200 p-2.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
                 />
 

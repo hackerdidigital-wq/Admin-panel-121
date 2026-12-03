@@ -1148,11 +1148,14 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         .orderBy(desc(appAnnouncements.priority), desc(appAnnouncements.createdAt))
         .limit(20),
       ctx.db.select().from(appRemoteConfigs).where(eq(appRemoteConfigs.appId, app.id)).limit(1),
-      ctx.db.select().from(featureFlags).where(eq(featureFlags.appId, app.id)),
+      ctx.db
+        .select()
+        .from(featureFlags)
+        .where(sql`(${featureFlags.appId} = ${app.id} OR ${featureFlags.appId} IS NULL)`),
       ctx.db
         .select()
         .from(appReleases)
-        .where(eq(appReleases.appId, app.id))
+        .where(and(eq(appReleases.appId, app.id), eq(appReleases.status, 'active')))
         .orderBy(desc(appReleases.createdAt))
         .limit(1),
     ]);

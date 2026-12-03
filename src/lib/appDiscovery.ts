@@ -724,6 +724,8 @@ export function generatePlatformIntegrationSnippets(params: {
   apiKey: string;
   platform: string;
   packageName?: string;
+  versionName?: string;
+  versionCode?: number;
   collections?: Array<{ slug: string; name: string }>;
 }): {
   curl: string;
@@ -736,13 +738,17 @@ export function generatePlatformIntegrationSnippets(params: {
   const uid = params.appUid || 'app_your_uid';
   const key = params.apiKey || 'aegis_live_YOUR_API_KEY';
   const pkg = params.packageName || 'com.company.myapp';
+  const verName = params.versionName || '1.1.0';
+  const verCode = Number.isFinite(params.versionCode) && (params.versionCode || 0) >= 1
+    ? Math.floor(params.versionCode!)
+    : 1;
   const sampleSlug = params.collections?.[0]?.slug || 'leaderboard';
 
   const curl = `# 1. Send App -> Admin Panel heartbeat (by package_name)
 curl -s -X POST "${base}/api/v1/sdk/heartbeat" \\
   -H "Content-Type: application/json" \\
   -H "X-API-Key: ${key}" \\
-  -d '{"package_name":"${pkg}","version_name":"1.0.0","version_code":1,"platform":"${params.platform || 'android'}","status":"online","event":"app_open"}'
+  -d '{"package_name":"${pkg}","version_name":"${verName}","version_code":${verCode},"platform":"${params.platform || 'android'}","status":"online","event":"app_open"}'
 
 # 2. Fetch live App Branding (name, logo, home photo, splash screen, light/dark theme, links)
 curl -s "${base}/api/v1/sdk/branding?package_name=${pkg}"
@@ -762,7 +768,7 @@ curl -s -X POST "${base}/api/v1/sdk/data/${sampleSlug}" \\
   -H "X-App-Id: ${uid}" \\
   -H "X-Package-Name: ${pkg}" \\
   -H "X-API-Key: ${key}" \\
-  -d '{"data":{"name":"Sample Entry","active":true}}'`;
+  -d '{"data":{"name":"Live Entry","active":true}}'`;
 
   const website = `// Aegis Web / TypeScript SDK Client (${uid} · ${pkg})
 const AEGIS_HEADERS = {
@@ -790,7 +796,7 @@ export async function fetchPublishedProducts(category?: string) {
   return res.json(); // { products: [{ product_id, name, price, offer_price, image_url, stock, ... }] }
 }
 
-export async function sendHeartbeat(versionName = "1.0.0", versionCode = 1) {
+export async function sendHeartbeat(versionName = "${verName}", versionCode = ${verCode}) {
   const res = await fetch("${base}/api/v1/sdk/heartbeat", {
     method: "POST",
     headers: AEGIS_HEADERS,

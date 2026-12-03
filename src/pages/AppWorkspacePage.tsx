@@ -388,6 +388,7 @@ export const AppWorkspacePage: React.FC<{
   const [flagKey, setFlagKey] = useState('');
   const [flagName, setFlagName] = useState('');
   const [relVersion, setRelVersion] = useState('');
+  const [relVersionCode, setRelVersionCode] = useState('');
   const [relMinVersion, setRelMinVersion] = useState('');
   const [relForce, setRelForce] = useState(false);
   const [relNotes, setRelNotes] = useState('');
@@ -828,14 +829,14 @@ export const AppWorkspacePage: React.FC<{
         headers,
         body: JSON.stringify({
           package_name: canonicalPackageName,
-          version_name: app.currentVersion || '1.0.0',
-          version_code: 1,
+          version_name: editVersion.trim() || app.currentVersion || '1.1.0',
+          version_code: Math.max(1, Number(editVersionCode) || app.versionCode || 1),
           platform: app.platform || 'android',
           last_seen_at: Date.now(),
           status: 'online',
-          event: 'admin_probe',
-          device_model: 'Admin Console Probe',
-          os_version: 'Android SDK Emulator',
+          event: 'console_sync_ping',
+          device_model: 'Aegis Admin Console',
+          os_version: typeof navigator !== 'undefined' ? navigator.platform || 'Web' : 'Web',
         }),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
@@ -1401,7 +1402,30 @@ export const AppWorkspacePage: React.FC<{
               </div>
               <div className="grid gap-3 sm:grid-cols-3 text-xs">
                 <div>
-                  <label className="block font-medium">Version Name</label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block font-medium">Version Name</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const baseVer = (editVersion || app.currentVersion || '1.0.0').trim();
+                        const parts = baseVer.split('.').map((p) => Number(p));
+                        const nextVer =
+                          parts.length >= 2 && parts.every((n) => Number.isFinite(n) && n >= 0)
+                            ? [
+                                parts[0],
+                                parts[1],
+                                (parts[2] ?? 0) + 1,
+                              ].join('.')
+                            : '1.1.0';
+                        const nextCode = Math.max(1, Math.floor(Number(editVersionCode) || 1)) + 1;
+                        setEditVersion(nextVer);
+                        setEditVersionCode(String(nextCode));
+                      }}
+                      className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                    >
+                      +1 Bump Version
+                    </button>
+                  </div>
                   <input
                     value={editVersion}
                     onChange={(e) => setEditVersion(e.target.value)}
@@ -1433,7 +1457,7 @@ export const AppWorkspacePage: React.FC<{
                   <input
                     value={editFirebaseProjectId}
                     onChange={(e) => setEditFirebaseProjectId(e.target.value)}
-                    placeholder="my-firebase-project"
+                    placeholder="firebase-project-id"
                     className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
@@ -1442,7 +1466,7 @@ export const AppWorkspacePage: React.FC<{
                   <input
                     value={editFirebaseAppId}
                     onChange={(e) => setEditFirebaseAppId(e.target.value)}
-                    placeholder="1:123456789012:android:abc123def456"
+                    placeholder="1:<project_number>:android:<app_hash>"
                     className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
@@ -1453,7 +1477,7 @@ export const AppWorkspacePage: React.FC<{
                   <input
                     value={editFirebaseProjectNumber}
                     onChange={(e) => setEditFirebaseProjectNumber(e.target.value)}
-                    placeholder="123456789012"
+                    placeholder="Firebase numeric project number"
                     className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
@@ -1462,7 +1486,7 @@ export const AppWorkspacePage: React.FC<{
                   <input
                     value={editFirebaseStorageBucket}
                     onChange={(e) => setEditFirebaseStorageBucket(e.target.value)}
-                    placeholder="my-firebase-project.firebasestorage.app"
+                    placeholder="firebase-project-id.firebasestorage.app"
                     className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
@@ -1955,14 +1979,14 @@ export const AppWorkspacePage: React.FC<{
                   <input
                     value={rcFirebaseProjectId}
                     onChange={(e) => setRcFirebaseProjectId(e.target.value)}
-                    placeholder="Firebase Project ID (optional, e.g. my-firebase-project)"
+                    placeholder="Firebase Project ID (optional)"
                     aria-label="Remote Config Firebase Project ID"
                     className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                   <input
                     value={rcFirebaseAppId}
                     onChange={(e) => setRcFirebaseAppId(e.target.value)}
-                    placeholder="Firebase App ID (optional, e.g. 1:123456789012:android:...)"
+                    placeholder="Firebase App ID (optional, 1:<num>:android:<id>)"
                     aria-label="Remote Config Firebase App ID"
                     className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
@@ -1971,7 +1995,7 @@ export const AppWorkspacePage: React.FC<{
                   <input
                     value={rcFirebaseProjectNumber}
                     onChange={(e) => setRcFirebaseProjectNumber(e.target.value)}
-                    placeholder="Project Number (optional, e.g. 123456789012)"
+                    placeholder="Firebase Project Number (optional)"
                     aria-label="Remote Config Firebase Project Number"
                     className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
@@ -2733,7 +2757,7 @@ export const AppWorkspacePage: React.FC<{
                 type="email"
                 value={newUserEmail}
                 onChange={(e) => setNewUserEmail(e.target.value)}
-                placeholder="user@example.com"
+                placeholder="player@yourdomain.com"
                 aria-label="User Email"
                 className="h-9 rounded-lg border border-slate-200 px-3 dark:border-slate-700 dark:bg-slate-950"
               />
@@ -2925,6 +2949,9 @@ export const AppWorkspacePage: React.FC<{
                     body: JSON.stringify({
                       appId: app.id,
                       version: relVersion.trim(),
+                      versionCode: relVersionCode.trim()
+                        ? Math.max(1, Math.floor(Number(relVersionCode)))
+                        : undefined,
                       minSupportedVersion: relMinVersion.trim() || relVersion.trim(),
                       forceUpdate: relForce,
                       platform: app.platform,
@@ -2932,6 +2959,7 @@ export const AppWorkspacePage: React.FC<{
                     }),
                   });
                   setRelVersion('');
+                  setRelVersionCode('');
                   setRelMinVersion('');
                   setRelNotes('');
                   pushToast({ type: 'success', title: 'App release published' });
@@ -2940,18 +2968,27 @@ export const AppWorkspacePage: React.FC<{
                 }}
                 className="space-y-2 text-xs"
               >
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <input
                     required
                     value={relVersion}
                     onChange={(e) => setRelVersion(e.target.value)}
-                    placeholder="Release e.g. 2.4.0"
+                    placeholder="Version (e.g. 1.2.0)"
+                    className="h-9 rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    value={relVersionCode}
+                    onChange={(e) => setRelVersionCode(e.target.value)}
+                    placeholder={`Code (${(app.versionCode ?? 1) + 1})`}
+                    aria-label="Release Version Code"
                     className="h-9 rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                   <input
                     value={relMinVersion}
                     onChange={(e) => setRelMinVersion(e.target.value)}
-                    placeholder="Min supported e.g. 2.0.0"
+                    placeholder="Min version"
                     className="h-9 rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>

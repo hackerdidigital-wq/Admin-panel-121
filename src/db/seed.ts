@@ -34,19 +34,19 @@ function buildDefaultSettings(defaultGithubRepo = ''): Array<{
     {
       key: 'general.supportEmail',
       category: 'general',
-      value: 'ops@example.com',
+      value: '',
       description: 'Primary operations contact address',
     },
     {
       key: 'app.version',
       category: 'app',
-      value: '1.0.0',
+      value: '1.1.0',
       description: 'Current production client version',
     },
     {
       key: 'app.minSupportedVersion',
       category: 'app',
-      value: '1.0.0',
+      value: '1.1.0',
       description: 'Minimum supported application version',
     },
     {
@@ -194,7 +194,8 @@ async function runStructuralSeed(d1: D1Database, defaultGithubRepo = ''): Promis
         (SELECT count(*) FROM categories) AS categories_count,
         (SELECT count(*) FROM notification_templates) AS notif_tpl_count,
         (SELECT count(*) FROM support_templates) AS support_tpl_count,
-        (SELECT count(*) FROM users WHERE is_admin = 1 AND role_id IS NULL) AS unassigned_admins_count`
+        (SELECT count(*) FROM users WHERE is_admin = 1 AND role_id IS NULL) AS unassigned_admins_count,
+        (SELECT count(*) FROM system_settings WHERE key = 'general.supportEmail' AND value = '"ops@example.com"') AS legacy_email_count`
     )
     .first<{
       perms_count: number;
@@ -204,6 +205,7 @@ async function runStructuralSeed(d1: D1Database, defaultGithubRepo = ''): Promis
       notif_tpl_count: number;
       support_tpl_count: number;
       unassigned_admins_count: number;
+      legacy_email_count: number;
     }>();
 
   if (
@@ -214,9 +216,17 @@ async function runStructuralSeed(d1: D1Database, defaultGithubRepo = ''): Promis
     Number(fastCheck.categories_count) >= 3 &&
     Number(fastCheck.notif_tpl_count) >= 2 &&
     Number(fastCheck.support_tpl_count) >= 1 &&
-    Number(fastCheck.unassigned_admins_count) === 0
+    Number(fastCheck.unassigned_admins_count) === 0 &&
+    Number(fastCheck.legacy_email_count) === 0
   ) {
     return;
+  }
+
+  if (fastCheck && Number(fastCheck.legacy_email_count) > 0) {
+    await d1
+      .prepare(`UPDATE system_settings SET value = '""', updated_at = ? WHERE key = 'general.supportEmail' AND value = '"ops@example.com"'`)
+      .bind(Date.now())
+      .run();
   }
 
   const nowMs = Date.now();

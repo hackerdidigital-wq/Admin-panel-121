@@ -107,8 +107,20 @@ test('products pure helpers validate pricing, stock, URLs, metadata, and SDK ser
     '/api/v1/sdk/media/12/item.png'
   );
   assert.equal(
+    sanitizeProductImageUrl('http://localhost:3000/api/v1/sdk/media/12/item.png'),
+    '/api/v1/sdk/media/12/item.png'
+  );
+  assert.equal(
     resolveAbsoluteMediaUrl('/api/v1/sdk/media/12/item.png', 'https://panel.example.com'),
     'https://panel.example.com/api/v1/sdk/media/12/item.png'
+  );
+  assert.equal(
+    resolveAbsoluteMediaUrl('http://localhost:3000/api/v1/sdk/media/12/item.png', 'https://panel.example.com'),
+    'https://panel.example.com/api/v1/sdk/media/12/item.png'
+  );
+  assert.equal(
+    resolveAbsoluteMediaUrl('https://cdn.example.com/item.png', 'https://panel.example.com'),
+    'https://cdn.example.com/item.png'
   );
 
   const gallery = sanitizeGalleryUrls([
@@ -629,6 +641,105 @@ test('End-to-End Product Lifecycle, Public CORS Image Media, CMS Content Sync & 
       wsJson.integrationSnippets.unity.includes('/api/v1/sdk') &&
         wsJson.integrationSnippets.unity.includes('products?package_name')
     );
+  } finally {
+    close();
+  }
+});
+
+test('/api/v1/sdk/store ignores rolled-back releases, includes global flags, and re-anchors localhost media URLs', async () => {
+  const { env, close } = createTestEnv();
+  try {
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(setupRes.status, 201);
+    const cookie = extractCookieValue(setupRes);
+
+    const appRes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Candy Mind Match',
+        package_name: 'com.cyberking.candymindmatch',
+        platform: 'android',
+        version_name: '1.1.0',
+        version_code: 11,
+      },
+    });
+    assert.equal(appRes.status, 201);
+    const { app } = (await appRes.json()) as { app: { id: number } };
+
+    // Global feature flag (appId: null) + active release 1.2.0 + rolled-back release 9.9.9
+    const globalFlagRes = await apiCall(env, 'POST', '/api/app/flags', {
+      cookie,
+      body: { key: 'global_store_sale', name: 'Global Store Sale', isEnabled: true },
+    });
+    assert.equal(globalFlagRes.status, 201);
+
+    const relActiveRes = await apiCall(env, 'POST', '/api/app/releases', {
+      cookie,
+      body: {
+        appId: app.id,
+        version: '1.2.0',
+        versionCode: 12,
+        minSupportedVersion: '1.1.0',
+        platform: 'android',
+      },
+    });
+    assert.equal(relActiveRes.status, 201);
+
+    const relRolledRes = await apiCall(env, 'POST', '/api/app/releases', {
+      cookie,
+      body: {
+        appId: app.id,
+        version: '9.9.9',
+        versionCode: 99,
+        minSupportedVersion: '9.0.0',
+        platform: 'android',
+      },
+    });
+    assert.equal(relRolledRes.status, 201);
+    const { release: badRelease } = (await relRolledRes.json()) as { release: { id: number } };
+
+    const rollbackRes = await apiCall(env, 'PATCH', `/api/app/releases/${badRelease.id}`, {
+      cookie,
+      body: { status: 'rolled_back' },
+    });
+    assert.equal(rollbackRes.status, 200);
+
+    // Product saved with localhost origin should re-anchor cleanly when queried from workers.dev
+    const prodRes = await apiCall(env, 'POST', `/api/apps/${app.id}/products`, {
+      cookie,
+      body: {
+        name: 'Live Coin Chest',
+        price: 4.99,
+        status: 'published',
+        image_url: 'http://localhost:3000/api/v1/sdk/media/77/coins.png',
+      },
+    });
+    assert.equal(prodRes.status, 201);
+    const prodJson = (await prodRes.json()) as { product: { imagePath: string } };
+    assert.equal(prodJson.product.imagePath, '/api/v1/sdk/media/77/coins.png');
+
+    const storeReq = new Request(
+      'https://aegis-enterprise-console.deepakdeepakbamniya92.workers.dev/api/v1/sdk/store?package_name=com.cyberking.candymindmatch',
+      { method: 'GET', headers: { host: 'aegis-enterprise-console.deepakdeepakbamniya92.workers.dev' } }
+    );
+    const storeRes = await handleApiRequest(storeReq, env);
+    assert.equal(storeRes.status, 200);
+    const storeJson = (await storeRes.json()) as {
+      products: Array<{ image_url: string; image_path: string }>;
+      remote_config: {
+        flags: Record<string, unknown>;
+        version_gate: { current_version: string };
+      };
+    };
+    assert.equal(
+      storeJson.products[0].image_url,
+      'https://aegis-enterprise-console.deepakdeepakbamniya92.workers.dev/api/v1/sdk/media/77/coins.png'
+    );
+    assert.equal(storeJson.products[0].image_path, '/api/v1/sdk/media/77/coins.png');
+    assert.equal(storeJson.remote_config.flags.global_store_sale, true);
+    assert.equal(storeJson.remote_config.version_gate.current_version, '1.2.0');
   } finally {
     close();
   }

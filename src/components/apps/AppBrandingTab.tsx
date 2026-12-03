@@ -146,17 +146,21 @@ export const AppBrandingTab: React.FC<{
   const [copyrightText, setCopyrightText] = useState(initialBranding?.copyrightText || '');
 
   // Logo, Home Screen & Loading/Splash Screen
-  const [logoUrl, setLogoUrl] = useState(initialBranding?.logoUrl || '');
+  const [logoUrl, setLogoUrl] = useState(initialBranding?.logoPath || initialBranding?.logoUrl || '');
   const [logoFileId, setLogoFileId] = useState<number | null>(initialBranding?.logoFileId ?? null);
 
-  const [homeImageUrl, setHomeImageUrl] = useState(initialBranding?.homeImageUrl || '');
+  const [homeImageUrl, setHomeImageUrl] = useState(
+    initialBranding?.homeImagePath || initialBranding?.homeImageUrl || ''
+  );
   const [homeImageFileId, setHomeImageFileId] = useState<number | null>(
     initialBranding?.homeImageFileId ?? null
   );
   const [homeTitle, setHomeTitle] = useState(initialBranding?.homeTitle || '');
   const [homeSubtitle, setHomeSubtitle] = useState(initialBranding?.homeSubtitle || '');
 
-  const [splashImageUrl, setSplashImageUrl] = useState(initialBranding?.splashImageUrl || '');
+  const [splashImageUrl, setSplashImageUrl] = useState(
+    initialBranding?.splashImagePath || initialBranding?.splashImageUrl || ''
+  );
   const [splashImageFileId, setSplashImageFileId] = useState<number | null>(
     initialBranding?.splashImageFileId ?? null
   );
@@ -218,13 +222,13 @@ export const AppBrandingTab: React.FC<{
       setTagline(b.tagline || '');
       setShortDescription(b.shortDescription || '');
       setCopyrightText(b.copyrightText || '');
-      setLogoUrl(b.logoUrl || '');
+      setLogoUrl(b.logoPath || b.logoUrl || '');
       setLogoFileId(b.logoFileId ?? null);
-      setHomeImageUrl(b.homeImageUrl || '');
+      setHomeImageUrl(b.homeImagePath || b.homeImageUrl || '');
       setHomeImageFileId(b.homeImageFileId ?? null);
       setHomeTitle(b.homeTitle || '');
       setHomeSubtitle(b.homeSubtitle || '');
-      setSplashImageUrl(b.splashImageUrl || '');
+      setSplashImageUrl(b.splashImagePath || b.splashImageUrl || '');
       setSplashImageFileId(b.splashImageFileId ?? null);
       setSplashTitle(b.splashTitle || '');
       setSplashSubtitle(b.splashSubtitle || '');
@@ -377,7 +381,7 @@ export const AppBrandingTab: React.FC<{
         }),
       });
 
-      const resolvedUrl = res.file.absoluteUrl || res.file.sdkMediaUrl;
+      const resolvedUrl = res.file.sdkMediaUrl || res.file.absoluteUrl;
       if (slot === 'logo') {
         setLogoFileId(res.file.id);
         setLogoUrl(resolvedUrl);

@@ -80,7 +80,7 @@ test('appBranding pure helpers validate colors, theme modes, URLs, and SDK seria
     {
       app_name: 'Candy Mind Pro',
       tagline: 'Match & Win',
-      logo_url: '/api/v1/sdk/media/10/logo.png',
+      logo_url: 'http://localhost:3000/api/v1/sdk/media/10/logo.png',
       home_image_url: 'javascript:alert(99)',
       splash_image_url: 'https://cdn.example.com/splash.png',
       theme_mode: 'dark',
@@ -134,6 +134,7 @@ test('appBranding pure helpers validate colors, theme modes, URLs, and SDK seria
   );
   assert.equal(sdk.app_name, 'Candy Mind Pro');
   assert.equal(sdk.logo_url, 'https://admin.example.com/api/v1/sdk/media/10/logo.png');
+  assert.equal(sdk.splash_image_url, 'https://cdn.example.com/splash.png');
   assert.equal(sdk.splash.image_url, 'https://cdn.example.com/splash.png');
   assert.equal(sdk.theme_mode, 'dark');
   assert.equal(sdk.colors.primary, '#e11d48');

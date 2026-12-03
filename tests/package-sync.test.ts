@@ -1023,3 +1023,119 @@ test('Unlimited Multi-App Registration, Quick JSON Connect, SQL Pagination & Pac
   }
 });
 
+test('Release versionCode sync, package_name cascade to products, and non-dummy default settings', async () => {
+  const { env, close } = createTestEnv();
+  try {
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(setupRes.status, 201);
+    const cookie = extractCookieValue(setupRes);
+
+    // 1. Default seeded settings have no dummy ops@example.com email and start at 1.1.0
+    const settingsRes = await apiCall(env, 'GET', '/api/settings', { cookie });
+    assert.equal(settingsRes.status, 200);
+    const settingsJson = (await settingsRes.json()) as {
+      settings: Array<{ key: string; value: unknown }>;
+    };
+    const emailSetting = settingsJson.settings.find((s) => s.key === 'general.supportEmail');
+    const verSetting = settingsJson.settings.find((s) => s.key === 'app.version');
+    assert.equal(emailSetting?.value, '');
+    assert.equal(verSetting?.value, '1.1.0');
+
+    // 2. Register Candy Mind Match and create a product
+    const createAppRes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Candy Mind Match',
+        package_name: 'com.cyberking.candymindmatch',
+        platform: 'android',
+        version_name: '1.1.0',
+        version_code: 11,
+      },
+    });
+    assert.equal(createAppRes.status, 201);
+    const { app, initialApiKey } = (await createAppRes.json()) as {
+      app: { id: number; appUid: string };
+      initialApiKey: string;
+    };
+
+    const prodRes = await apiCall(env, 'POST', `/api/apps/${app.id}/products`, {
+      cookie,
+      body: { name: 'Booster Pack', price: 2.99, status: 'published' },
+    });
+    assert.equal(prodRes.status, 201);
+
+    // 3. Publish a release with bumped versionName + versionCode -> reflected in remote-config & sdk/config
+    const releaseRes = await apiCall(env, 'POST', '/api/app/releases', {
+      cookie,
+      body: {
+        appId: app.id,
+        version: '1.2.0',
+        versionCode: 12,
+        minSupportedVersion: '1.1.0',
+        forceUpdate: true,
+        platform: 'android',
+      },
+    });
+    assert.equal(releaseRes.status, 201);
+    const releaseJson = (await releaseRes.json()) as { versionCode: number };
+    assert.equal(releaseJson.versionCode, 12);
+
+    const [rcRes, cfgRes] = await Promise.all([
+      apiCall(env, 'GET', '/api/v1/sdk/remote-config?package_name=com.cyberking.candymindmatch'),
+      apiCall(env, 'GET', '/api/v1/sdk/config', {
+        headers: { 'X-App-Id': app.appUid, 'X-API-Key': initialApiKey },
+      }),
+    ]);
+    assert.equal(rcRes.status, 200);
+    assert.equal(cfgRes.status, 200);
+
+    const rcJson = (await rcRes.json()) as {
+      version_gate: { current_version: string; version_code: number; force_update: boolean };
+    };
+    assert.equal(rcJson.version_gate.current_version, '1.2.0');
+    assert.equal(rcJson.version_gate.version_code, 12);
+    assert.equal(rcJson.version_gate.force_update, true);
+
+    const cfgJson = (await cfgRes.json()) as {
+      app: { currentVersion: string; versionCode: number; forceUpdate: boolean };
+    };
+    assert.equal(cfgJson.app.currentVersion, '1.2.0');
+    assert.equal(cfgJson.app.versionCode, 12);
+    assert.equal(cfgJson.app.forceUpdate, true);
+
+    // 4. PATCH /api/apps/:id version override + package_name rename cascades cleanly to products too
+    await new Promise((r) => setTimeout(r, 15));
+    const patchRes = await apiCall(env, 'PATCH', `/api/apps/${app.id}`, {
+      cookie,
+      body: {
+        package_name: 'com.cyberking.candymindmatch.live',
+        version_name: '1.2.1',
+        version_code: 13,
+      },
+    });
+    assert.equal(patchRes.status, 200);
+
+    const [renamedRcRes, renamedProdRes] = await Promise.all([
+      apiCall(env, 'GET', '/api/v1/sdk/remote-config?package_name=com.cyberking.candymindmatch.live'),
+      apiCall(env, 'GET', '/api/v1/sdk/products?package_name=com.cyberking.candymindmatch.live'),
+    ]);
+    assert.equal(renamedRcRes.status, 200);
+    assert.equal(renamedProdRes.status, 200);
+    const renamedRc = (await renamedRcRes.json()) as {
+      version_gate: { current_version: string; version_code: number };
+    };
+    const renamedProds = (await renamedProdRes.json()) as {
+      count: number;
+      products: Array<{ package_name: string }>;
+    };
+    assert.equal(renamedRc.version_gate.current_version, '1.2.1');
+    assert.equal(renamedRc.version_gate.version_code, 13);
+    assert.equal(renamedProds.count, 1);
+    assert.equal(renamedProds.products[0].package_name, 'com.cyberking.candymindmatch.live');
+  } finally {
+    close();
+  }
+});
+

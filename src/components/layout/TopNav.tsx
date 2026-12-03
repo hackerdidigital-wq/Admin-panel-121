@@ -59,12 +59,12 @@ export const TopNav: React.FC<TopNavProps> = ({
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-4 lg:px-6 dark:border-slate-800 dark:bg-slate-950 no-print">
       {/* Left: Mobile drawer trigger + Breadcrumbs */}
-      <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="Open navigation menu"
-          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 lg:hidden dark:border-slate-800 dark:text-slate-300"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 sm:h-9 sm:w-9 lg:hidden dark:border-slate-800 dark:text-slate-300"
         >
           <Menu className="h-4 w-4" />
         </button>
@@ -81,9 +81,9 @@ export const TopNav: React.FC<TopNavProps> = ({
       </div>
 
       {/* Right: App Scope Switcher, Search, Realtime state, Notification Center, Theme, Profile */}
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
         {hasPerm('apps.read') && (
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-1.5 sm:gap-1.5 sm:px-2 dark:border-slate-800 dark:bg-slate-900">
             <Layers className="hidden h-3.5 w-3.5 shrink-0 text-slate-500 sm:inline dark:text-slate-400" />
             <label htmlFor="global-app-scope" className="sr-only">
               Active application workspace scope
@@ -96,7 +96,7 @@ export const TopNav: React.FC<TopNavProps> = ({
                 const v = e.target.value;
                 setSelectedAppId(v === 'all' ? 'all' : Number(v));
               }}
-              className="h-9 max-w-[96px] truncate bg-transparent text-xs font-medium text-slate-800 focus:outline-none sm:max-w-[190px] dark:text-slate-100"
+              className="h-8 max-w-[80px] truncate bg-transparent text-xs font-medium text-slate-800 focus:outline-none sm:h-9 sm:max-w-[190px] dark:text-slate-100"
             >
               <option value="all" className="dark:bg-slate-900">
                 All Apps ({apps.length})
@@ -114,7 +114,7 @@ export const TopNav: React.FC<TopNavProps> = ({
           type="button"
           onClick={onOpenSearch}
           aria-label="Open workspace command search"
-          className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-500 hover:border-slate-300 hover:bg-white sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-slate-700"
+          className="inline-flex h-8 w-8 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-500 hover:border-slate-300 hover:bg-white sm:h-9 sm:w-auto sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-slate-700"
         >
           <Search className="h-3.5 w-3.5" />
           <span className="hidden md:inline whitespace-nowrap">Search...</span>
@@ -139,7 +139,7 @@ export const TopNav: React.FC<TopNavProps> = ({
                 setProfileOpen(false);
               }}
               aria-label="Open notifications center"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-900"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 sm:h-9 sm:w-9 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-900"
             >
               <Bell className="h-4 w-4" />
             </button>
@@ -188,7 +188,7 @@ export const TopNav: React.FC<TopNavProps> = ({
           type="button"
           onClick={toggleTheme}
           aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-900"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 sm:h-9 sm:w-9 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-900"
         >
           {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>

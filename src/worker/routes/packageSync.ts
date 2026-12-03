@@ -141,6 +141,11 @@ export function buildRemoteConfigPayload(params: {
     remoteConfig ? new Date(remoteConfig.updatedAt).getTime() : 0
   );
 
+  const useReleaseGate = Boolean(
+    latestRelease &&
+      new Date(latestRelease.createdAt).getTime() >= new Date(app.updatedAt).getTime()
+  );
+
   return {
     appId: app.id,
     package_name: canonicalPkg,
@@ -153,10 +158,12 @@ export function buildRemoteConfigPayload(params: {
     maintenance_message: maintenanceMessage,
     require_sdk_key: requireSdkKey,
     version_gate: {
-      current_version: latestRelease?.version || app.currentVersion,
+      current_version: useReleaseGate ? latestRelease!.version : app.currentVersion,
       version_code: versionCode,
-      min_supported_version: latestRelease?.minSupportedVersion || app.minSupportedVersion,
-      force_update: Boolean(latestRelease?.forceUpdate ?? app.forceUpdate),
+      min_supported_version: useReleaseGate
+        ? latestRelease!.minSupportedVersion
+        : app.minSupportedVersion,
+      force_update: Boolean(useReleaseGate ? latestRelease!.forceUpdate : app.forceUpdate),
     },
     banner,
     ads: {

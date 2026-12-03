@@ -285,9 +285,9 @@ export const AppsCenterPage: React.FC<{
   const [newPlatform, setNewPlatform] = useState('android');
   const [newPkg, setNewPkg] = useState('');
   const [newDesc, setNewDesc] = useState('');
-  const [newVersion, setNewVersion] = useState('1.0.0');
+  const [newVersion, setNewVersion] = useState('1.1.0');
   const [newVersionCode, setNewVersionCode] = useState('1');
-  const [newMinVersion, setNewMinVersion] = useState('1.0.0');
+  const [newMinVersion, setNewMinVersion] = useState('1.1.0');
   const [newAdmobId, setNewAdmobId] = useState('');
   const [newFirebaseProjectId, setNewFirebaseProjectId] = useState('');
   const [newFirebaseAppId, setNewFirebaseAppId] = useState('');
@@ -775,9 +775,9 @@ export const AppsCenterPage: React.FC<{
                 {
                   id: 'android',
                   label: 'Android App',
-                  name: 'My Android App',
+                  name: 'Android Mobile Client',
                   platform: 'android',
-                  pkg: 'com.company.myapp',
+                  pkg: 'com.yourcompany.app',
                   models: '',
                 },
                 {
@@ -785,7 +785,7 @@ export const AppsCenterPage: React.FC<{
                   label: 'Content / Shayari App',
                   name: 'Editorial Content App',
                   platform: 'android',
-                  pkg: 'com.company.contentapp',
+                  pkg: 'com.yourcompany.content',
                   models:
                     'shayari(title:text, shayari_text:text, author:text, category:text, published:boolean); shayari_categories(name:text, slug:text, active:boolean)',
                 },
@@ -810,7 +810,7 @@ export const AppsCenterPage: React.FC<{
                   label: 'Website / CMS',
                   name: 'Web Portal',
                   platform: 'website',
-                  pkg: 'https://app.example.com',
+                  pkg: 'https://your-app.com',
                   models: '',
                 },
                 {
@@ -818,7 +818,7 @@ export const AppsCenterPage: React.FC<{
                   label: 'iOS App',
                   name: 'iOS Client',
                   platform: 'ios',
-                  pkg: 'com.company.iosapp',
+                  pkg: 'com.yourcompany.ios',
                   models: '',
                 },
                 {
@@ -826,7 +826,7 @@ export const AppsCenterPage: React.FC<{
                   label: 'REST API',
                   name: 'Core Data API',
                   platform: 'api',
-                  pkg: 'https://api.example.com',
+                  pkg: 'https://api.your-domain.com',
                   models: '',
                 },
               ].map((bp) => (
@@ -837,8 +837,9 @@ export const AppsCenterPage: React.FC<{
                     setNewName(bp.name);
                     setNewPlatform(bp.platform);
                     setNewPkg(bp.pkg);
-                    setNewVersion('1.0.0');
+                    setNewVersion('1.1.0');
                     setNewVersionCode('1');
+                    setNewMinVersion('1.1.0');
                     setModelsText(bp.models);
                     setNewFirebaseProjectId('');
                     setNewFirebaseAppId('');
@@ -988,7 +989,7 @@ export const AppsCenterPage: React.FC<{
                   id="connect-app-pkg"
                   value={newPkg}
                   onChange={(e) => setNewPkg(e.target.value)}
-                  placeholder="com.company.myapp or app.example.com"
+                  placeholder="com.yourcompany.app or https://your-app.com"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -1035,7 +1036,7 @@ export const AppsCenterPage: React.FC<{
                   id="connect-fb-project"
                   value={newFirebaseProjectId}
                   onChange={(e) => setNewFirebaseProjectId(e.target.value)}
-                  placeholder="my-firebase-project"
+                  placeholder="firebase-project-id"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -1047,7 +1048,7 @@ export const AppsCenterPage: React.FC<{
                   id="connect-fb-app"
                   value={newFirebaseAppId}
                   onChange={(e) => setNewFirebaseAppId(e.target.value)}
-                  placeholder="1:123456789012:android:abc123def456"
+                  placeholder="1:<project_number>:android:<app_hash>"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -1059,7 +1060,7 @@ export const AppsCenterPage: React.FC<{
                   id="connect-fb-num"
                   value={newFirebaseProjectNumber}
                   onChange={(e) => setNewFirebaseProjectNumber(e.target.value)}
-                  placeholder="123456789012"
+                  placeholder="Firebase numeric project number"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -1071,7 +1072,7 @@ export const AppsCenterPage: React.FC<{
                   id="connect-fb-bucket"
                   value={newFirebaseStorageBucket}
                   onChange={(e) => setNewFirebaseStorageBucket(e.target.value)}
-                  placeholder="my-firebase-project.firebasestorage.app"
+                  placeholder="<project_id>.firebasestorage.app"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -1087,7 +1088,7 @@ export const AppsCenterPage: React.FC<{
                     id="connect-backend-url"
                     value={backendBaseUrl}
                     onChange={(e) => setBackendBaseUrl(e.target.value)}
-                    placeholder="https://api.example.com"
+                    placeholder="https://api.your-domain.com"
                     className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
@@ -1099,7 +1100,7 @@ export const AppsCenterPage: React.FC<{
                     id="connect-manifest-url"
                     value={manifestUrl}
                     onChange={(e) => setManifestUrl(e.target.value)}
-                    placeholder="https://api.example.com/openapi.json"
+                    placeholder="https://api.your-domain.com/openapi.json"
                     className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
@@ -1943,7 +1944,7 @@ export const AppsCenterPage: React.FC<{
                 type="url"
                 value={whUrl}
                 onChange={(e) => setWhUrl(e.target.value)}
-                placeholder="https://api.example.com/aegis-webhook"
+                placeholder="https://api.your-domain.com/aegis-webhook"
                 className="h-9 rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
               />
               <select
@@ -2762,7 +2763,7 @@ export const AppsCenterPage: React.FC<{
                 <input
                   value={editingApp.firebaseProjectId || ''}
                   onChange={(e) => setEditingApp({ ...editingApp, firebaseProjectId: e.target.value })}
-                  placeholder="my-firebase-project"
+                  placeholder="firebase-project-id"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -2771,7 +2772,7 @@ export const AppsCenterPage: React.FC<{
                 <input
                   value={editingApp.firebaseAppId || ''}
                   onChange={(e) => setEditingApp({ ...editingApp, firebaseAppId: e.target.value })}
-                  placeholder="1:123456789012:android:abc123def456"
+                  placeholder="1:<project_number>:android:<app_hash>"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -2780,7 +2781,7 @@ export const AppsCenterPage: React.FC<{
                 <input
                   value={editingApp.firebaseProjectNumber || ''}
                   onChange={(e) => setEditingApp({ ...editingApp, firebaseProjectNumber: e.target.value })}
-                  placeholder="123456789012"
+                  placeholder="Firebase numeric project number"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -2789,7 +2790,7 @@ export const AppsCenterPage: React.FC<{
                 <input
                   value={editingApp.firebaseStorageBucket || ''}
                   onChange={(e) => setEditingApp({ ...editingApp, firebaseStorageBucket: e.target.value })}
-                  placeholder="my-firebase-project.firebasestorage.app"
+                  placeholder="<project_id>.firebasestorage.app"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>

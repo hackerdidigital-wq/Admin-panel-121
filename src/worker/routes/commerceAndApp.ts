@@ -2,12 +2,18 @@ import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import {
   adConfigs,
   appReleases,
+  appRemoteConfigs,
   connectedApps,
   featureFlags,
   systemSettings,
   transactions,
 } from '../../db/schema.ts';
 import { toCsv } from '../../lib/csv.ts';
+import {
+  extractAppVersionCode,
+  parseVersionCode,
+  withConnectionSettings,
+} from '../../lib/packageSync.ts';
 import { sanitizeText } from '../../lib/security.ts';
 import { parsePaginationQuery } from '../../lib/validation.ts';
 import { writeAuditLog } from '../audit.ts';
@@ -15,6 +21,31 @@ import { requireAppAccess, requirePermission } from '../auth.ts';
 import { errorResponse, jsonResponse, queryRecord, readJsonBody } from '../http.ts';
 import type { WorkerRouter } from '../router.ts';
 import type { WorkerContext } from '../types.ts';
+import { dispatchWebhooksForEvent } from './multiAppAndSdk.ts';
+
+async function touchAppSyncState(
+  ctx: WorkerContext,
+  appId: number | null | undefined,
+  eventType?: string,
+  details?: Record<string, unknown>
+): Promise<void> {
+  if (!appId) return;
+  const now = new Date();
+  await Promise.all([
+    ctx.db.update(connectedApps).set({ updatedAt: now }).where(eq(connectedApps.id, appId)).catch(() => {}),
+    ctx.db.update(appRemoteConfigs).set({ updatedAt: now }).where(eq(appRemoteConfigs.appId, appId)).catch(() => {}),
+  ]);
+  if (eventType) {
+    const appRow = await ctx.db
+      .select({ appUid: connectedApps.appUid })
+      .from(connectedApps)
+      .where(eq(connectedApps.id, appId))
+      .limit(1);
+    if (appRow[0]) {
+      await dispatchWebhooksForEvent(ctx, appId, eventType, details || {}, appRow[0].appUid);
+    }
+  }
+}
 
 function parseOptionalAppId(raw: unknown): number | null {
   if (raw === undefined || raw === null || raw === '' || raw === 'all') return null;
@@ -348,6 +379,12 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
       userAgent: ctx.userAgent,
     });
 
+    await touchAppSyncState(ctx, appId, 'app.remote_config_updated', {
+      source: 'ad_config_created',
+      adConfigId: created[0].id,
+      placement,
+    });
+
     return jsonResponse({ adConfig: created[0] }, 201);
   });
 
@@ -403,6 +440,11 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
       .where(eq(adConfigs.id, id))
       .returning();
 
+    await touchAppSyncState(ctx, existing[0].appId, 'app.remote_config_updated', {
+      source: 'ad_config_updated',
+      adConfigId: id,
+    });
+
     return jsonResponse({ adConfig: updated[0] });
   });
 
@@ -415,6 +457,10 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
     if (permFail) return permFail;
 
     await ctx.db.delete(adConfigs).where(eq(adConfigs.id, id));
+    await touchAppSyncState(ctx, existing[0]?.appId, 'app.remote_config_updated', {
+      source: 'ad_config_deleted',
+      adConfigId: id,
+    });
     return jsonResponse({ deleted: true });
   });
 
@@ -535,6 +581,12 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
       userAgent: ctx.userAgent,
     });
 
+    await touchAppSyncState(ctx, appId, 'app.remote_config_updated', {
+      source: 'feature_flag_upserted',
+      flag: rawKey,
+      isEnabled: Boolean(body.isEnabled),
+    });
+
     return jsonResponse(
       {
         flag: {
@@ -595,6 +647,12 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
       userAgent: ctx.userAgent,
     });
 
+    await touchAppSyncState(ctx, existing[0].appId, 'app.remote_config_updated', {
+      source: 'feature_flag_updated',
+      flag: existing[0].key,
+      isEnabled: updated[0].isEnabled,
+    });
+
     return jsonResponse({ flag: updated[0] });
   });
 
@@ -606,6 +664,10 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
       : await requirePermission(ctx, 'app.manage');
     if (permFail) return permFail;
     await ctx.db.delete(featureFlags).where(eq(featureFlags.id, id));
+    await touchAppSyncState(ctx, existing[0]?.appId, 'app.remote_config_updated', {
+      source: 'feature_flag_deleted',
+      flagId: id,
+    });
     return jsonResponse({ deleted: true });
   });
 
@@ -613,6 +675,8 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
     const body = await readJsonBody<{
       appId?: number | null;
       version?: string;
+      versionCode?: number | string;
+      version_code?: number | string;
       minSupportedVersion?: string;
       forceUpdate?: boolean;
       platform?: string;
@@ -643,21 +707,58 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
       })
       .returning();
 
+    let resolvedVersionCode: number | null = null;
     if (appId) {
+      const existingRows = await ctx.db
+        .select()
+        .from(connectedApps)
+        .where(eq(connectedApps.id, appId))
+        .limit(1);
+      const existingApp = existingRows[0];
+      const prevCode = extractAppVersionCode(existingApp?.settingsJson);
+      const rawCode = body.versionCode ?? body.version_code;
+      const nextCode =
+        rawCode !== undefined && rawCode !== null && String(rawCode).trim() !== ''
+          ? parseVersionCode(rawCode, prevCode)
+          : prevCode;
+      resolvedVersionCode = nextCode;
+
       await ctx.db
         .update(connectedApps)
         .set({
           currentVersion: version,
           minSupportedVersion,
           forceUpdate: Boolean(body.forceUpdate),
+          settingsJson: withConnectionSettings(existingApp?.settingsJson, {
+            versionCode: nextCode,
+          }),
           updatedAt: new Date(),
         })
         .where(eq(connectedApps.id, appId));
+
+      await touchAppSyncState(ctx, appId, 'app.remote_config_updated', {
+        source: 'release_published',
+        version,
+        version_code: nextCode,
+        minSupportedVersion,
+        forceUpdate: Boolean(body.forceUpdate),
+      });
     } else {
-      await ctx.db
-        .update(systemSettings)
-        .set({ value: version, updatedAt: new Date() })
-        .where(eq(systemSettings.key, 'app.version'));
+      const now = new Date();
+      await Promise.all([
+        ctx.db
+          .update(systemSettings)
+          .set({ value: version, updatedAt: now })
+          .where(eq(systemSettings.key, 'app.version')),
+        ctx.db
+          .update(systemSettings)
+          .set({ value: minSupportedVersion, updatedAt: now })
+          .where(eq(systemSettings.key, 'app.minSupportedVersion')),
+        ctx.db
+          .update(systemSettings)
+          .set({ value: Boolean(body.forceUpdate), updatedAt: now })
+          .where(eq(systemSettings.key, 'app.forceUpdate')),
+      ]);
     }
 
     await writeAuditLog(ctx.db, {
@@ -667,12 +768,12 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
       module: 'app',
       targetType: 'release',
       targetId: version,
-      details: { appId, forceUpdate: Boolean(body.forceUpdate) },
+      details: { appId, versionCode: resolvedVersionCode, forceUpdate: Boolean(body.forceUpdate) },
       ipAddress: ctx.clientIp,
       userAgent: ctx.userAgent,
     });
 
-    return jsonResponse({ release: created[0] }, 201);
+    return jsonResponse({ release: created[0], versionCode: resolvedVersionCode }, 201);
   });
 
   router.patch('/api/app/releases/:id', async (ctx: WorkerContext) => {
@@ -701,6 +802,31 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
       })
       .where(eq(appReleases.id, id))
       .returning();
+
+    if (existing[0].appId) {
+      const activeReleases = await ctx.db
+        .select()
+        .from(appReleases)
+        .where(and(eq(appReleases.appId, existing[0].appId), eq(appReleases.status, 'active')))
+        .orderBy(desc(appReleases.createdAt))
+        .limit(1);
+      if (activeReleases[0]) {
+        await ctx.db
+          .update(connectedApps)
+          .set({
+            currentVersion: activeReleases[0].version,
+            minSupportedVersion: activeReleases[0].minSupportedVersion,
+            forceUpdate: activeReleases[0].forceUpdate,
+            updatedAt: new Date(),
+          })
+          .where(eq(connectedApps.id, existing[0].appId));
+      }
+      await touchAppSyncState(ctx, existing[0].appId, 'app.remote_config_updated', {
+        source: 'release_updated',
+        releaseId: id,
+        status: nextStatus,
+      });
+    }
 
     await writeAuditLog(ctx.db, {
       actorId: ctx.adminUser!.id,
