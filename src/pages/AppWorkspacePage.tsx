@@ -30,6 +30,7 @@ import { useToast } from '../components/common/Toast';
 import { useAppScope, type ConnectedAppRecord } from '../contexts/AppScopeContext';
 import { useAuth } from '../contexts/AuthContext';
 import { apiRequest, downloadWithAuth } from '../lib/api';
+import { DEDICATED_AD_CONTROL_KEY_SET } from '../lib/packageSync';
 
 interface CollectionFieldSpec {
   name: string;
@@ -236,7 +237,20 @@ interface WorkspaceResponse {
     };
     ads: {
       enabled: boolean;
+      ads_enabled: boolean;
+      banner_ads_enabled: boolean;
+      interstitial_ads_enabled: boolean;
+      rewarded_ads_enabled: boolean;
       admob_app_id: string;
+      banner_ad_unit_id: string;
+      interstitial_ad_unit_id: string;
+      rewarded_ad_unit_id: string;
+      periodic_ad_interval_seconds: number;
+      ad_on_three_stars_enabled: boolean;
+      ad_on_level_unlock_enabled: boolean;
+      show_banner_on_home: boolean;
+      show_banner_on_map: boolean;
+      show_banner_on_game: boolean;
     };
     firebase?: {
       configured: boolean;
@@ -343,7 +357,19 @@ export const AppWorkspacePage: React.FC<{
   const [rcKillSwitch, setRcKillSwitch] = useState(false);
   const [rcRequireKey, setRcRequireKey] = useState(false);
   const [rcAdsEnabled, setRcAdsEnabled] = useState(true);
+  const [rcBannerAdsEnabled, setRcBannerAdsEnabled] = useState(true);
+  const [rcInterstitialAdsEnabled, setRcInterstitialAdsEnabled] = useState(true);
+  const [rcRewardedAdsEnabled, setRcRewardedAdsEnabled] = useState(true);
   const [rcAdmobAppId, setRcAdmobAppId] = useState('');
+  const [rcBannerAdUnitId, setRcBannerAdUnitId] = useState('');
+  const [rcInterstitialAdUnitId, setRcInterstitialAdUnitId] = useState('');
+  const [rcRewardedAdUnitId, setRcRewardedAdUnitId] = useState('');
+  const [rcPeriodicAdIntervalSec, setRcPeriodicAdIntervalSec] = useState('180');
+  const [rcAdOnThreeStarsEnabled, setRcAdOnThreeStarsEnabled] = useState(true);
+  const [rcAdOnLevelUnlockEnabled, setRcAdOnLevelUnlockEnabled] = useState(true);
+  const [rcShowBannerOnHome, setRcShowBannerOnHome] = useState(true);
+  const [rcShowBannerOnMap, setRcShowBannerOnMap] = useState(true);
+  const [rcShowBannerOnGame, setRcShowBannerOnGame] = useState(true);
   const [rcFirebaseProjectId, setRcFirebaseProjectId] = useState('');
   const [rcFirebaseAppId, setRcFirebaseAppId] = useState('');
   const [rcFirebaseProjectNumber, setRcFirebaseProjectNumber] = useState('');
@@ -447,12 +473,49 @@ export const AppWorkspacePage: React.FC<{
         setRcMaintenance(Boolean(data.remoteConfig.maintenance));
         setRcKillSwitch(Boolean(data.remoteConfig.kill_switch));
         setRcRequireKey(Boolean(data.remoteConfig.require_sdk_key));
+        const rcAds = data.remoteConfig.ads;
         setRcAdsEnabled(
-          data.remoteConfig.ads?.enabled !== undefined
-            ? Boolean(data.remoteConfig.ads.enabled)
-            : Boolean(data.app.adsEnabled)
+          rcAds?.ads_enabled !== undefined
+            ? Boolean(rcAds.ads_enabled)
+            : rcAds?.enabled !== undefined
+              ? Boolean(rcAds.enabled)
+              : Boolean(data.app.adsEnabled)
         );
-        setRcAdmobAppId(data.remoteConfig.ads?.admob_app_id || data.app.admobAppId || '');
+        setRcBannerAdsEnabled(
+          rcAds?.banner_ads_enabled !== undefined ? Boolean(rcAds.banner_ads_enabled) : true
+        );
+        setRcInterstitialAdsEnabled(
+          rcAds?.interstitial_ads_enabled !== undefined
+            ? Boolean(rcAds.interstitial_ads_enabled)
+            : true
+        );
+        setRcRewardedAdsEnabled(
+          rcAds?.rewarded_ads_enabled !== undefined ? Boolean(rcAds.rewarded_ads_enabled) : true
+        );
+        setRcAdmobAppId(rcAds?.admob_app_id || data.app.admobAppId || '');
+        setRcBannerAdUnitId(rcAds?.banner_ad_unit_id || '');
+        setRcInterstitialAdUnitId(rcAds?.interstitial_ad_unit_id || '');
+        setRcRewardedAdUnitId(rcAds?.rewarded_ad_unit_id || '');
+        setRcPeriodicAdIntervalSec(String(rcAds?.periodic_ad_interval_seconds ?? 180));
+        setRcAdOnThreeStarsEnabled(
+          rcAds?.ad_on_three_stars_enabled !== undefined
+            ? Boolean(rcAds.ad_on_three_stars_enabled)
+            : true
+        );
+        setRcAdOnLevelUnlockEnabled(
+          rcAds?.ad_on_level_unlock_enabled !== undefined
+            ? Boolean(rcAds.ad_on_level_unlock_enabled)
+            : true
+        );
+        setRcShowBannerOnHome(
+          rcAds?.show_banner_on_home !== undefined ? Boolean(rcAds.show_banner_on_home) : true
+        );
+        setRcShowBannerOnMap(
+          rcAds?.show_banner_on_map !== undefined ? Boolean(rcAds.show_banner_on_map) : true
+        );
+        setRcShowBannerOnGame(
+          rcAds?.show_banner_on_game !== undefined ? Boolean(rcAds.show_banner_on_game) : true
+        );
         setRcFirebaseProjectId(
           data.remoteConfig.firebase?.project_id || data.app.firebaseProjectId || ''
         );
@@ -472,10 +535,12 @@ export const AppWorkspacePage: React.FC<{
         setRcBannerCtaLabel(data.remoteConfig.banner?.cta_label || '');
         setRcBannerCtaUrl(data.remoteConfig.banner?.cta_url || '');
         setRcFlagRows(
-          Object.entries(data.remoteConfig.flags || {}).map(([key, val]) => ({
-            key,
-            value: String(val),
-          }))
+          Object.entries(data.remoteConfig.flags || {})
+            .filter(([key]) => !DEDICATED_AD_CONTROL_KEY_SET.has(key))
+            .map(([key, val]) => ({
+              key,
+              value: String(val),
+            }))
         );
       }
       if (data.app.platform === 'unity' || data.app.platform === 'game') setSnippetLang('unity');
@@ -773,6 +838,11 @@ export const AppWorkspacePage: React.FC<{
         else parsedFlags[cleanKey] = raw;
       }
 
+      const parsedInterval = Math.max(
+        120,
+        Math.min(300, Math.round(Number(rcPeriodicAdIntervalSec) || 180))
+      );
+
       await apiRequest(`/apps/${app.id}/remote-config`, {
         method: 'PUT',
         body: JSON.stringify({
@@ -780,7 +850,19 @@ export const AppWorkspacePage: React.FC<{
           kill_switch: rcKillSwitch,
           require_sdk_key: rcRequireKey,
           ads_enabled: rcAdsEnabled,
+          banner_ads_enabled: rcBannerAdsEnabled,
+          interstitial_ads_enabled: rcInterstitialAdsEnabled,
+          rewarded_ads_enabled: rcRewardedAdsEnabled,
           admob_app_id: rcAdmobAppId.trim(),
+          banner_ad_unit_id: rcBannerAdUnitId.trim(),
+          interstitial_ad_unit_id: rcInterstitialAdUnitId.trim(),
+          rewarded_ad_unit_id: rcRewardedAdUnitId.trim(),
+          periodic_ad_interval_seconds: parsedInterval,
+          ad_on_three_stars_enabled: rcAdOnThreeStarsEnabled,
+          ad_on_level_unlock_enabled: rcAdOnLevelUnlockEnabled,
+          show_banner_on_home: rcShowBannerOnHome,
+          show_banner_on_map: rcShowBannerOnMap,
+          show_banner_on_game: rcShowBannerOnGame,
           firebase_project_id: rcFirebaseProjectId.trim(),
           firebase_app_id: rcFirebaseAppId.trim(),
           firebase_project_number: rcFirebaseProjectNumber.trim(),
@@ -1622,7 +1704,7 @@ export const AppWorkspacePage: React.FC<{
                 {sendingTestHeartbeat ? 'Sending...' : 'Send Test Heartbeat'}
               </button>
             </div>
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
               {[
                 {
                   id: 'ep-hb',
@@ -1636,8 +1718,13 @@ export const AppWorkspacePage: React.FC<{
                 },
                 {
                   id: 'ep-rc',
-                  label: 'GET Remote Config & Flags',
+                  label: 'GET Remote Config, Ads & Flags',
                   value: `${window.location.origin}/api/v1/sdk/remote-config?package_name=${encodeURIComponent(canonicalPackageName)}`,
+                },
+                {
+                  id: 'ep-store',
+                  label: 'GET Store, 24h Offers & Branding',
+                  value: `${window.location.origin}/api/v1/sdk/store?package_name=${encodeURIComponent(canonicalPackageName)}`,
                 },
               ].map((ep) => (
                 <div
@@ -1954,28 +2041,194 @@ export const AppWorkspacePage: React.FC<{
                 />
               </div>
 
-              <div className="space-y-2.5 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+              <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-slate-800">
                 <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">
+                      Ads, Rewarded Ad Unit &amp; Placement Controls
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Synced directly to <code className="font-mono">ads.*</code> and{' '}
+                      <code className="font-mono">flags.*</code> with <code className="font-mono">no-store</code>.
+                    </p>
+                  </div>
                   <label className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100">
                     <input
                       type="checkbox"
                       checked={rcAdsEnabled}
                       onChange={(e) => setRcAdsEnabled(e.target.checked)}
                     />
-                    <span>Enable Ads SDK (ads_enabled)</span>
+                    <span>Master Ads (ads_enabled)</span>
                   </label>
-                  <span className="font-mono text-[11px] text-slate-500">
-                    Exposed in GET /api/v1/sdk/remote-config
-                  </span>
                 </div>
-                <input
-                  value={rcAdmobAppId}
-                  onChange={(e) => setRcAdmobAppId(e.target.value)}
-                  placeholder="AdMob App ID (optional, e.g. ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy)"
-                  aria-label="Remote Config AdMob App ID"
-                  className="h-8 w-full rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
-                />
-                <div className="grid gap-2 sm:grid-cols-2">
+
+                <div className="flex flex-wrap gap-x-4 gap-y-2 rounded-md border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <label className="inline-flex items-center gap-2 font-medium font-mono">
+                    <input
+                      type="checkbox"
+                      checked={rcBannerAdsEnabled}
+                      onChange={(e) => setRcBannerAdsEnabled(e.target.checked)}
+                    />
+                    <span>banner_ads_enabled</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 font-medium font-mono">
+                    <input
+                      type="checkbox"
+                      checked={rcInterstitialAdsEnabled}
+                      onChange={(e) => setRcInterstitialAdsEnabled(e.target.checked)}
+                    />
+                    <span>interstitial_ads_enabled</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 font-medium font-mono text-blue-700 dark:text-blue-400">
+                    <input
+                      type="checkbox"
+                      checked={rcRewardedAdsEnabled}
+                      onChange={(e) => setRcRewardedAdsEnabled(e.target.checked)}
+                    />
+                    <span>rewarded_ads_enabled</span>
+                  </label>
+                </div>
+
+                <div>
+                  <label htmlFor="rc-admob-app-id" className="block font-medium text-slate-700 dark:text-slate-300">
+                    AdMob App ID (<code className="font-mono">admob_app_id</code>)
+                  </label>
+                  <input
+                    id="rc-admob-app-id"
+                    value={rcAdmobAppId}
+                    onChange={(e) => setRcAdmobAppId(e.target.value)}
+                    placeholder="ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy"
+                    aria-label="Remote Config AdMob App ID"
+                    className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+
+                <div className="space-y-2.5">
+                  <div>
+                    <label htmlFor="rc-banner-unit" className="block font-medium text-slate-700 dark:text-slate-300">
+                      Banner Ad Unit ID (<code className="font-mono">banner_ad_unit_id</code>)
+                    </label>
+                    <input
+                      id="rc-banner-unit"
+                      value={rcBannerAdUnitId}
+                      onChange={(e) => setRcBannerAdUnitId(e.target.value)}
+                      placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/bbbbbbbbbb"
+                      className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="rc-interstitial-unit" className="block font-medium text-slate-700 dark:text-slate-300">
+                      Interstitial Ad Unit ID (<code className="font-mono">interstitial_ad_unit_id</code>)
+                    </label>
+                    <input
+                      id="rc-interstitial-unit"
+                      value={rcInterstitialAdUnitId}
+                      onChange={(e) => setRcInterstitialAdUnitId(e.target.value)}
+                      placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/iiiiiiiiii"
+                      className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-md border border-blue-200 bg-blue-50/60 p-2.5 dark:border-blue-900/60 dark:bg-blue-950/20">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <label htmlFor="rc-rewarded-unit" className="font-semibold text-blue-900 dark:text-blue-200">
+                      Rewarded Ad Unit ID (<code className="font-mono">rewarded_ad_unit_id</code>)
+                    </label>
+                    <span className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                      Used for 2x Daily Reward &amp; Rewarded Extra Moves
+                    </span>
+                  </div>
+                  <input
+                    id="rc-rewarded-unit"
+                    value={rcRewardedAdUnitId}
+                    onChange={(e) => setRcRewardedAdUnitId(e.target.value)}
+                    placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/rrrrrrrrrr"
+                    className="mt-1.5 h-8 w-full rounded-md border border-blue-200 bg-white px-2.5 font-mono dark:border-blue-800 dark:bg-slate-950"
+                  />
+                </div>
+
+                <div className="space-y-2.5">
+                  <div>
+                    <label htmlFor="rc-periodic-sec" className="block font-medium text-slate-700 dark:text-slate-300">
+                      Periodic Ad Interval (<code className="font-mono">periodic_ad_interval_seconds</code>)
+                    </label>
+                    <div className="mt-1 flex flex-wrap items-center gap-2.5">
+                      <input
+                        id="rc-periodic-sec"
+                        type="number"
+                        min={120}
+                        max={300}
+                        step={10}
+                        value={rcPeriodicAdIntervalSec}
+                        onChange={(e) => setRcPeriodicAdIntervalSec(e.target.value)}
+                        onBlur={() => {
+                          const n = Math.max(120, Math.min(300, Math.round(Number(rcPeriodicAdIntervalSec) || 180)));
+                          setRcPeriodicAdIntervalSec(String(n));
+                        }}
+                        className="h-8 w-32 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                      />
+                      <span className="text-[11px] text-slate-500">
+                        Allowed: 120–300 seconds (default 180s)
+                      </span>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <p className="font-medium text-slate-700 dark:text-slate-300">Ad Trigger Rules</p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={rcAdOnThreeStarsEnabled}
+                          onChange={(e) => setRcAdOnThreeStarsEnabled(e.target.checked)}
+                        />
+                        <span className="font-mono">ad_on_three_stars_enabled</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={rcAdOnLevelUnlockEnabled}
+                          onChange={(e) => setRcAdOnLevelUnlockEnabled(e.target.checked)}
+                        />
+                        <span className="font-mono">ad_on_level_unlock_enabled</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 rounded-md border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <p className="font-medium text-slate-700 dark:text-slate-300">
+                    Banner Placement Visibility
+                  </p>
+                  <div className="flex flex-wrap gap-x-4 gap-y-2">
+                    <label className="inline-flex items-center gap-2 font-mono">
+                      <input
+                        type="checkbox"
+                        checked={rcShowBannerOnHome}
+                        onChange={(e) => setRcShowBannerOnHome(e.target.checked)}
+                      />
+                      <span>show_banner_on_home</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 font-mono">
+                      <input
+                        type="checkbox"
+                        checked={rcShowBannerOnMap}
+                        onChange={(e) => setRcShowBannerOnMap(e.target.checked)}
+                      />
+                      <span>show_banner_on_map</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 font-mono">
+                      <input
+                        type="checkbox"
+                        checked={rcShowBannerOnGame}
+                        onChange={(e) => setRcShowBannerOnGame(e.target.checked)}
+                      />
+                      <span>show_banner_on_game</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-2 pt-1 border-t border-slate-100 dark:border-slate-800">
                   <input
                     value={rcFirebaseProjectId}
                     onChange={(e) => setRcFirebaseProjectId(e.target.value)}
@@ -2012,14 +2265,13 @@ export const AppWorkspacePage: React.FC<{
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="font-semibold text-slate-900 dark:text-slate-100">
-                    Structured Remote Feature &amp; Ad Flags (key / value)
+                    Additional Remote Feature Flags (key / value)
                   </p>
                   <div className="flex flex-wrap items-center gap-1">
                     {[
-                      'rewarded_ads_enabled',
-                      'interstitial_ads_enabled',
-                      'banner_ads_enabled',
                       'daily_bonus_enabled',
+                      'score_surge_multiplier',
+                      'weekend_event_active',
                     ].map((preset) => (
                       <button
                         key={preset}

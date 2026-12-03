@@ -6,8 +6,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createLocalD1Database } from '../src/db/local-d1.ts';
 import {
+  clampPeriodicAdIntervalSeconds,
   deriveAppNameFromPackage,
   derivePackageNameFromInput,
+  extractAdControls,
   extractAppVersionCode,
   extractConnectionConfig,
   extractFirebaseMetadata,
@@ -18,6 +20,8 @@ import {
   parseGoogleServicesJson,
   parseQuickConnectJson,
   parseVersionCode,
+  sanitizeAdControlsPatch,
+  sanitizeAdUnitId,
   sanitizeBannerUrl,
   sanitizeConnectionConfig,
   sanitizeRemoteBanner,
@@ -27,6 +31,7 @@ import {
   validateFirebaseProjectId,
   validateFirebaseProjectNumber,
   validateFirebaseStorageBucket,
+  withAdControlsSettings,
   withConnectionSettings,
   withFirebaseSettings,
 } from '../src/lib/packageSync.ts';
@@ -1138,4 +1143,180 @@ test('Release versionCode sync, package_name cascade to products, and non-dummy 
     close();
   }
 });
+
+test('Ads Controls, Rewarded Ad Unit, Periodic Interval Clamping (120-300s) & Placement Flags Sync Live', async () => {
+  // 1. Pure helper validation & clamping
+  assert.equal(clampPeriodicAdIntervalSeconds(45), 120);
+  assert.equal(clampPeriodicAdIntervalSeconds(900), 300);
+  assert.equal(clampPeriodicAdIntervalSeconds(undefined), 180);
+  assert.equal(clampPeriodicAdIntervalSeconds('240'), 240);
+
+  assert.equal(
+    sanitizeAdUnitId(' ca-app-pub-7063091077618207/1122334455 '),
+    'ca-app-pub-7063091077618207/1122334455'
+  );
+  assert.equal(sanitizeAdUnitId('bad<script>id'), '');
+
+  const baseAdControls = extractAdControls({}, { adsEnabled: true, admobAppId: 'ca-app-pub-123~456' });
+  assert.equal(baseAdControls.ads_enabled, true);
+  assert.equal(baseAdControls.periodic_ad_interval_seconds, 180);
+  assert.equal(baseAdControls.show_banner_on_game, true);
+
+  const patched = sanitizeAdControlsPatch(
+    {
+      rewarded_ads_enabled: true,
+      rewarded_ad_unit_id: 'ca-app-pub-7063091077618207/9988776655',
+      periodic_ad_interval_seconds: 60, // clamps to 120
+      show_banner_on_map: false,
+      ad_on_three_stars_enabled: false,
+    },
+    baseAdControls
+  );
+  assert.equal(patched.rewarded_ad_unit_id, 'ca-app-pub-7063091077618207/9988776655');
+  assert.equal(patched.periodic_ad_interval_seconds, 120);
+  assert.equal(patched.show_banner_on_map, false);
+  assert.equal(patched.ad_on_three_stars_enabled, false);
+
+  const savedSettings = withAdControlsSettings({}, patched);
+  assert.equal(extractAdControls(savedSettings).rewarded_ad_unit_id, 'ca-app-pub-7063091077618207/9988776655');
+
+  // 2. End-to-End API Sync across PUT /remote-config, PATCH /apps/:id, GET /sdk/remote-config & GET /sdk/config
+  const { env, close } = createTestEnv();
+  try {
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(setupRes.status, 201);
+    const cookie = extractCookieValue(setupRes);
+
+    const createAppRes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Candy Mind Match',
+        package_name: 'com.cyberking.candymindmatch',
+        platform: 'android',
+        version_name: '1.1.0',
+        version_code: 10,
+      },
+    });
+    assert.equal(createAppRes.status, 201);
+    const { app, initialApiKey } = (await createAppRes.json()) as {
+      app: { id: number; appUid: string };
+      initialApiKey: string;
+    };
+
+    const putRcRes = await apiCall(env, 'PUT', `/api/apps/${app.id}/remote-config`, {
+      cookie,
+      body: {
+        maintenance: false,
+        kill_switch: false,
+        ads_enabled: true,
+        banner_ads_enabled: true,
+        interstitial_ads_enabled: true,
+        rewarded_ads_enabled: true,
+        admob_app_id: 'ca-app-pub-7063091077618207~1010101010',
+        banner_ad_unit_id: 'ca-app-pub-7063091077618207/1111111111',
+        interstitial_ad_unit_id: 'ca-app-pub-7063091077618207/2222222222',
+        rewarded_ad_unit_id: 'ca-app-pub-7063091077618207/3333333333',
+        periodic_ad_interval_seconds: 500, // should clamp to 300
+        ad_on_three_stars_enabled: true,
+        ad_on_level_unlock_enabled: false,
+        show_banner_on_home: true,
+        show_banner_on_map: false,
+        show_banner_on_game: true,
+        flags: { custom_level_bonus: 25 },
+      },
+    });
+    assert.equal(putRcRes.status, 200);
+
+    const [sdkRcRes, sdkCfgRes] = await Promise.all([
+      apiCall(env, 'GET', '/api/v1/sdk/remote-config?package_name=com.cyberking.candymindmatch'),
+      apiCall(env, 'GET', '/api/v1/sdk/config', {
+        headers: { 'X-App-Id': app.appUid, 'X-API-Key': initialApiKey },
+      }),
+    ]);
+    assert.equal(sdkRcRes.status, 200);
+    assert.equal(sdkCfgRes.status, 200);
+    assert.equal(
+      sdkRcRes.headers.get('cache-control'),
+      'no-store, no-cache, must-revalidate, max-age=0'
+    );
+
+    const rcJson = (await sdkRcRes.json()) as {
+      maintenance: boolean;
+      kill_switch: boolean;
+      ads: Record<string, unknown>;
+      flags: Record<string, unknown>;
+    };
+    assert.equal(rcJson.ads.enabled, true);
+    assert.equal(rcJson.ads.ads_enabled, true);
+    assert.equal(rcJson.ads.banner_ads_enabled, true);
+    assert.equal(rcJson.ads.interstitial_ads_enabled, true);
+    assert.equal(rcJson.ads.rewarded_ads_enabled, true);
+    assert.equal(rcJson.ads.admob_app_id, 'ca-app-pub-7063091077618207~1010101010');
+    assert.equal(rcJson.ads.banner_ad_unit_id, 'ca-app-pub-7063091077618207/1111111111');
+    assert.equal(rcJson.ads.interstitial_ad_unit_id, 'ca-app-pub-7063091077618207/2222222222');
+    assert.equal(rcJson.ads.rewarded_ad_unit_id, 'ca-app-pub-7063091077618207/3333333333');
+    assert.equal(rcJson.ads.periodic_ad_interval_seconds, 300);
+    assert.equal(rcJson.ads.ad_on_three_stars_enabled, true);
+    assert.equal(rcJson.ads.ad_on_level_unlock_enabled, false);
+    assert.equal(rcJson.ads.show_banner_on_home, true);
+    assert.equal(rcJson.ads.show_banner_on_map, false);
+    assert.equal(rcJson.ads.show_banner_on_game, true);
+
+    assert.equal(rcJson.flags.rewarded_ad_unit_id, 'ca-app-pub-7063091077618207/3333333333');
+    assert.equal(rcJson.flags.periodic_ad_interval_seconds, 300);
+    assert.equal(rcJson.flags.show_banner_on_map, false);
+    assert.equal(rcJson.flags.custom_level_bonus, 25);
+
+    const cfgJson = (await sdkCfgRes.json()) as {
+      ads: Record<string, unknown>;
+    };
+    assert.equal(cfgJson.ads.rewarded_ad_unit_id, 'ca-app-pub-7063091077618207/3333333333');
+    assert.equal(cfgJson.ads.periodic_ad_interval_seconds, 300);
+    assert.equal(cfgJson.ads.ad_on_level_unlock_enabled, false);
+    assert.equal(cfgJson.ads.show_banner_on_map, false);
+
+    // Patch ads + toggle maintenance & kill_switch immediately
+    const patchAppRes = await apiCall(env, 'PATCH', `/api/apps/${app.id}`, {
+      cookie,
+      body: {
+        periodic_ad_interval_seconds: 180,
+        rewarded_ads_enabled: false,
+      },
+    });
+    assert.equal(patchAppRes.status, 200);
+
+    await apiCall(env, 'PUT', `/api/apps/${app.id}/remote-config`, {
+      cookie,
+      body: {
+        maintenance: true,
+        kill_switch: true,
+        maintenance_message: 'Instant maintenance check',
+      },
+    });
+
+    const updatedRcRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/remote-config?package_name=com.cyberking.candymindmatch'
+    );
+    const updatedRc = (await updatedRcRes.json()) as {
+      maintenance: boolean;
+      kill_switch: boolean;
+      maintenance_message: string;
+      ads: Record<string, unknown>;
+    };
+    assert.equal(updatedRc.maintenance, true);
+    assert.equal(updatedRc.kill_switch, true);
+    assert.equal(updatedRc.maintenance_message, 'Instant maintenance check');
+    assert.equal(updatedRc.ads.periodic_ad_interval_seconds, 180);
+    assert.equal(updatedRc.ads.rewarded_ads_enabled, false);
+    // Unchanged unit ID must remain preserved cleanly
+    assert.equal(updatedRc.ads.rewarded_ad_unit_id, 'ca-app-pub-7063091077618207/3333333333');
+  } finally {
+    close();
+  }
+});
+
 

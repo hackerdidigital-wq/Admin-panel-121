@@ -64,6 +64,22 @@ export interface AppProductItem {
   imageFileId: number | null;
   gallery_urls: string[];
   galleryUrls: string[];
+  title?: string;
+  badge?: string;
+  cta_label?: string;
+  ctaLabel?: string;
+  bonus_moves?: number | null;
+  bonusMoves?: number | null;
+  score_surge?: number | null;
+  scoreSurge?: number | null;
+  duration_hours?: number | null;
+  durationHours?: number | null;
+  expires_at?: string | null;
+  expiresAt?: string | null;
+  expires_at_ms?: number | null;
+  expiresAtMs?: number | null;
+  is_active?: boolean;
+  isActive?: boolean;
   metadata: Record<string, unknown>;
   published_at: string | null;
   created_at: string;
@@ -84,33 +100,47 @@ interface ProductsApiResponse {
   data: AppProductItem[];
 }
 
+interface LiveSdkOfferOrProduct {
+  id: number;
+  product_id: string;
+  slug: string;
+  item_type: string;
+  name: string;
+  title?: string;
+  description: string;
+  category: string;
+  price: number;
+  offer_price: number | null;
+  effective_price: number;
+  discount_percent: number;
+  is_on_sale: boolean;
+  offer_label: string;
+  badge?: string;
+  cta_label?: string;
+  bonus_moves?: number | null;
+  score_surge?: number | null;
+  duration_hours?: number | null;
+  expires_at?: string | null;
+  expires_at_ms?: number | null;
+  is_active?: boolean;
+  is_featured?: boolean;
+  currency: string;
+  stock: number | null;
+  in_stock: boolean;
+  image_url: string;
+  metadata: Record<string, unknown>;
+}
+
 interface LiveSdkProductsResponse {
   ok?: boolean;
   app_name?: string;
   package_name?: string;
   count?: number;
   categories?: string[];
+  featured_offer_id?: number | null;
   synced_at?: string;
-  products?: Array<{
-    id: number;
-    product_id: string;
-    slug: string;
-    item_type: string;
-    name: string;
-    description: string;
-    category: string;
-    price: number;
-    offer_price: number | null;
-    effective_price: number;
-    discount_percent: number;
-    is_on_sale: boolean;
-    offer_label: string;
-    currency: string;
-    stock: number | null;
-    in_stock: boolean;
-    image_url: string;
-    metadata: Record<string, unknown>;
-  }>;
+  products?: LiveSdkOfferOrProduct[];
+  offers?: LiveSdkOfferOrProduct[];
   error?: string;
 }
 
@@ -167,6 +197,12 @@ export const AppProductsTab: React.FC<{
   const [imageFileId, setImageFileId] = useState<number | null>(null);
   const [galleryUrlsText, setGalleryUrlsText] = useState('');
   const [description, setDescription] = useState('');
+  const [ctaLabel, setCtaLabel] = useState('');
+  const [bonusMoves, setBonusMoves] = useState('');
+  const [scoreSurge, setScoreSurge] = useState('');
+  const [durationHours, setDurationHours] = useState('');
+  const [expiresAtInput, setExpiresAtInput] = useState('');
+  const [resetOfferTimer, setResetOfferTimer] = useState(false);
   const [metadataText, setMetadataText] = useState('{}');
 
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -180,6 +216,10 @@ export const AppProductsTab: React.FC<{
   const [sdkHttpStatus, setSdkHttpStatus] = useState<number | null>(null);
   const [sdkResponse, setSdkResponse] = useState<LiveSdkProductsResponse | null>(null);
   const [sdkRawJson, setSdkRawJson] = useState<string>('');
+  const [sdkStoreStatus, setSdkStoreStatus] = useState<number | null>(null);
+  const [sdkStoreResponse, setSdkStoreResponse] = useState<LiveSdkProductsResponse | null>(null);
+  const [sdkStoreRawJson, setSdkStoreRawJson] = useState<string>('');
+  const [sdkJsonView, setSdkJsonView] = useState<'store' | 'products'>('store');
 
   const loadProducts = useCallback(async () => {
     setLoading(true);
@@ -226,12 +266,32 @@ export const AppProductsTab: React.FC<{
     setImageFileId(null);
     setGalleryUrlsText('');
     setDescription('');
+    setCtaLabel('');
+    setBonusMoves('');
+    setScoreSurge('');
+    setDurationHours('');
+    setExpiresAtInput('');
+    setResetOfferTimer(false);
     setMetadataText('{}');
   };
 
   const openCreateForm = () => {
     resetForm();
     setShowForm(true);
+  };
+
+  const apply24hFlashOfferPreset = () => {
+    setItemType('offer');
+    setCategory((prev) => (prev === 'general' || !prev.trim() ? 'offers' : prev));
+    setDurationHours('24');
+    setOfferLabel((prev) => prev.trim() || '24H FLASH OFFER');
+    setCtaLabel((prev) => prev.trim() || 'Claim 24h Boost');
+    setBonusMoves((prev) => prev.trim() || '5');
+    setScoreSurge((prev) => prev.trim() || '2');
+    setPrice((prev) => (prev.trim() === '' ? '0' : prev));
+    setStatus('published');
+    setIsFeatured(true);
+    setResetOfferTimer(true);
   };
 
   const openEditForm = (item: AppProductItem) => {
@@ -260,6 +320,15 @@ export const AppProductsTab: React.FC<{
     setImageFileId(item.image_file_id ?? null);
     setGalleryUrlsText((item.gallery_urls || []).join(', '));
     setDescription(item.description || '');
+    setCtaLabel(item.cta_label || item.ctaLabel || '');
+    const bm = item.bonus_moves ?? item.bonusMoves;
+    setBonusMoves(bm !== null && bm !== undefined ? String(bm) : '');
+    const ss = item.score_surge ?? item.scoreSurge;
+    setScoreSurge(ss !== null && ss !== undefined ? String(ss) : '');
+    const dh = item.duration_hours ?? item.durationHours;
+    setDurationHours(dh !== null && dh !== undefined ? String(dh) : '');
+    setExpiresAtInput(item.expires_at || item.expiresAt || '');
+    setResetOfferTimer(false);
     setMetadataText(JSON.stringify(item.metadata || {}, null, 2));
     setShowForm(true);
   };
@@ -347,7 +416,11 @@ export const AppProductsTab: React.FC<{
 
     setSavingProduct(true);
     try {
-      const payload = {
+      const parsedBonusMoves = bonusMoves.trim() === '' ? null : Number(bonusMoves);
+      const parsedScoreSurge = scoreSurge.trim() === '' ? null : Number(scoreSurge);
+      const parsedDurationHours = durationHours.trim() === '' ? null : Number(durationHours);
+
+      const payload: Record<string, unknown> = {
         productUid: productUid.trim() || undefined,
         name: name.trim(),
         itemType,
@@ -367,8 +440,20 @@ export const AppProductsTab: React.FC<{
           .map((s) => s.trim())
           .filter(Boolean),
         description: description.trim(),
+        cta_label: ctaLabel.trim(),
+        bonus_moves: parsedBonusMoves,
+        score_surge: parsedScoreSurge,
+        duration_hours: parsedDurationHours,
+        reset_offer_timer: resetOfferTimer,
         metadata: parsedMetadata,
       };
+      if (!resetOfferTimer) {
+        if (expiresAtInput.trim()) {
+          payload.expires_at = expiresAtInput.trim();
+        } else if (parsedDurationHours === null) {
+          payload.expires_at = null;
+        }
+      }
 
       if (editingId !== null) {
         await apiRequest(`/apps/${appId}/products/${editingId}`, {
@@ -471,41 +556,94 @@ export const AppProductsTab: React.FC<{
     }
   };
 
+  const handleRestartOfferTimer = async (item: AppProductItem) => {
+    setBusyProductId(item.id);
+    try {
+      const hours = item.duration_hours && item.duration_hours > 0 ? item.duration_hours : 24;
+      await apiRequest(`/apps/${appId}/products/${item.id}/publish`, {
+        method: 'POST',
+        body: JSON.stringify({
+          reset_offer_timer: true,
+          duration_hours: hours,
+        }),
+      });
+      pushToast({
+        type: 'success',
+        title: `Restarted ${hours}h offer timer for "${item.name}"`,
+      });
+      await loadProducts();
+      await onDataChanged?.();
+      if (sdkResponse !== null || sdkStoreResponse !== null) {
+        await runLiveSdkCheck(true);
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Failed to restart offer timer',
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setBusyProductId(null);
+    }
+  };
+
   const sdkProductsUrl = useMemo(() => {
     const encoded = encodeURIComponent(packageName);
     return `/api/v1/sdk/products?package_name=${encoded}`;
   }, [packageName]);
 
+  const sdkStoreUrl = useMemo(() => {
+    const encoded = encodeURIComponent(packageName);
+    return `/api/v1/sdk/store?package_name=${encoded}`;
+  }, [packageName]);
+
   const runLiveSdkCheck = async (silent = false) => {
     setSdkLoading(true);
     try {
-      const bustUrl = `${sdkProductsUrl}&_ts=${Date.now()}`;
-      const res = await fetch(bustUrl, {
-        method: 'GET',
-        headers: {
-          'X-Package-Name': packageName,
-          Accept: 'application/json',
-        },
-        cache: 'no-store',
-      });
-      const text = await res.text();
-      setSdkHttpStatus(res.status);
+      const ts = Date.now();
+      const headers = {
+        'X-Package-Name': packageName,
+        Accept: 'application/json',
+      };
+      const [productsRes, storeRes] = await Promise.all([
+        fetch(`${sdkProductsUrl}&_ts=${ts}`, { method: 'GET', headers, cache: 'no-store' }),
+        fetch(`${sdkStoreUrl}&_ts=${ts}`, { method: 'GET', headers, cache: 'no-store' }),
+      ]);
+      const [productsText, storeText] = await Promise.all([productsRes.text(), storeRes.text()]);
+      setSdkHttpStatus(productsRes.status);
+      setSdkStoreStatus(storeRes.status);
+
       try {
-        const parsed = JSON.parse(text) as LiveSdkProductsResponse;
+        const parsed = JSON.parse(productsText) as LiveSdkProductsResponse;
         setSdkResponse(parsed);
         setSdkRawJson(JSON.stringify(parsed, null, 2));
       } catch {
         setSdkResponse(null);
-        setSdkRawJson(text);
+        setSdkRawJson(productsText);
       }
+
+      try {
+        const parsedStore = JSON.parse(storeText) as LiveSdkProductsResponse;
+        setSdkStoreResponse(parsedStore);
+        setSdkStoreRawJson(JSON.stringify(parsedStore, null, 2));
+      } catch {
+        setSdkStoreResponse(null);
+        setSdkStoreRawJson(storeText);
+      }
+
       if (!silent) {
         pushToast({
-          type: res.ok ? 'success' : 'error',
-          title: res.ok ? `Live App Feed synced (HTTP ${res.status})` : `SDK returned HTTP ${res.status}`,
+          type: productsRes.ok && storeRes.ok ? 'success' : 'error',
+          title:
+            productsRes.ok && storeRes.ok
+              ? `Live App Products & Store synced (HTTP ${storeRes.status})`
+              : `SDK returned HTTP ${productsRes.status} / ${storeRes.status}`,
         });
       }
     } catch (err) {
-      setSdkRawJson(err instanceof Error ? err.message : 'Network error');
+      const msg = err instanceof Error ? err.message : 'Network error';
+      setSdkRawJson(msg);
+      setSdkStoreRawJson(msg);
     } finally {
       setSdkLoading(false);
     }
@@ -783,6 +921,109 @@ export const AppProductsTab: React.FC<{
             </div>
           </div>
 
+          {/* 24h Timed Offer & Boost Rewards */}
+          <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/40 p-3.5 dark:border-blue-900/50 dark:bg-blue-950/20">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-semibold text-slate-900 dark:text-slate-100">
+                  24-Hour Timed Offer &amp; In-Game Rewards (<code className="font-mono text-[11px]">/api/v1/sdk/store</code>)
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Configure duration, live countdown expiry, CTA button label, bonus moves, and score surge for Candy Mind Match offers.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={apply24hFlashOfferPreset}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 font-medium text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-950 dark:text-blue-300"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                24h Flash Offer Preset
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div>
+                <label htmlFor="prod-cta-label" className="block font-medium text-slate-700 dark:text-slate-300">
+                  CTA Button Label
+                </label>
+                <input
+                  id="prod-cta-label"
+                  value={ctaLabel}
+                  onChange={(e) => setCtaLabel(e.target.value)}
+                  placeholder="Claim 24h Boost"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-bonus-moves" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Bonus Moves
+                </label>
+                <input
+                  id="prod-bonus-moves"
+                  type="number"
+                  min="0"
+                  value={bonusMoves}
+                  onChange={(e) => setBonusMoves(e.target.value)}
+                  placeholder="5"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-score-surge" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Score Surge Multiplier
+                </label>
+                <input
+                  id="prod-score-surge"
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={scoreSurge}
+                  onChange={(e) => setScoreSurge(e.target.value)}
+                  placeholder="2"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-duration-hours" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Duration (Hours)
+                </label>
+                <input
+                  id="prod-duration-hours"
+                  type="number"
+                  min="1"
+                  max="720"
+                  value={durationHours}
+                  onChange={(e) => setDurationHours(e.target.value)}
+                  placeholder="24"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-expires-at" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Expires At ISO (optional)
+                </label>
+                <input
+                  id="prod-expires-at"
+                  value={expiresAtInput}
+                  onChange={(e) => setExpiresAtInput(e.target.value)}
+                  disabled={resetOfferTimer}
+                  placeholder="Auto from duration_hours"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-[11px] disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 font-medium text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={resetOfferTimer}
+                onChange={(e) => setResetOfferTimer(e.target.checked)}
+              />
+              <span>Start / Restart countdown from now when saved</span>
+            </label>
+          </div>
+
           {/* Image Upload & URL with Live Thumbnail */}
           <div className="grid gap-4 rounded-lg border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-12 dark:border-slate-800 dark:bg-slate-950/60">
             <div className="space-y-2 sm:col-span-9">
@@ -991,6 +1232,26 @@ export const AppProductsTab: React.FC<{
                         <span className="font-mono text-[11px] text-slate-400">
                           [{item.item_type}] · {item.product_id}
                         </span>
+                        {(item.badge || item.offerLabel) && (
+                          <span className="font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                            {item.badge || item.offerLabel}
+                          </span>
+                        )}
+                        {(item.duration_hours || item.expires_at) && (
+                          <span
+                            className={`font-mono text-[11px] font-semibold ${
+                              item.is_active === false
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {item.is_active === false
+                              ? 'EXPIRED'
+                              : item.duration_hours
+                                ? `${item.duration_hours}h LIVE TIMER`
+                                : 'ACTIVE TIMER'}
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-400">
                         <span className="inline-flex items-center gap-1 font-mono">
@@ -1013,6 +1274,26 @@ export const AppProductsTab: React.FC<{
                         <span className="font-mono">
                           {item.stock === null ? 'Stock: Unlimited' : `Stock: ${item.stock}`}
                         </span>
+                        {item.bonus_moves ? (
+                          <span className="font-mono text-blue-700 dark:text-blue-400">
+                            +{item.bonus_moves} Moves
+                          </span>
+                        ) : null}
+                        {item.score_surge ? (
+                          <span className="font-mono text-purple-700 dark:text-purple-400">
+                            {item.score_surge}x Score Surge
+                          </span>
+                        ) : null}
+                        {item.cta_label && (
+                          <span className="font-mono text-slate-500">
+                            CTA: &ldquo;{item.cta_label}&rdquo;
+                          </span>
+                        )}
+                        {item.expires_at && (
+                          <span className="font-mono text-slate-500">
+                            Expires {new Date(item.expires_at).toLocaleString()}
+                          </span>
+                        )}
                       </div>
                       {item.description && (
                         <p className="max-w-2xl truncate text-[11px] text-slate-500">
@@ -1024,6 +1305,18 @@ export const AppProductsTab: React.FC<{
 
                   {canManage && (
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {(item.item_type === 'offer' || (item.duration_hours ?? 0) > 0 || Boolean(item.expires_at)) && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          aria-label={`Restart 24h timer for ${item.name}`}
+                          onClick={() => void handleRestartOfferTimer(item)}
+                          className="inline-flex h-8 items-center gap-1 rounded border border-blue-200 px-2.5 text-blue-700 hover:bg-blue-50 disabled:opacity-50 dark:border-blue-800 dark:text-blue-300 dark:hover:bg-blue-950/30"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Restart {item.duration_hours && item.duration_hours > 0 ? `${item.duration_hours}h` : '24h'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={isBusy}
@@ -1114,22 +1407,71 @@ export const AppProductsTab: React.FC<{
           </div>
         </div>
 
-        <div className="rounded-lg bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700 dark:bg-slate-950 dark:text-slate-300">
-          GET {sdkProductsUrl}
+        <div className="space-y-1.5 rounded-lg bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700 dark:bg-slate-950 dark:text-slate-300">
+          <div>GET {sdkProductsUrl}</div>
+          <div>GET {sdkStoreUrl}</div>
         </div>
 
-        {sdkResponse && (
+        {(sdkResponse || sdkStoreResponse) && (
           <div className="space-y-3 pt-1">
-            <div className="flex items-center justify-between font-mono text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
               <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                HTTP {sdkHttpStatus} · {sdkResponse.count ?? 0} published item(s) returned to Connected App
+                /products HTTP {sdkHttpStatus} ({sdkResponse?.count ?? 0}) · /store HTTP {sdkStoreStatus} (
+                {sdkStoreResponse?.offers?.length ?? 0} offers, featured_offer_id:{' '}
+                {sdkStoreResponse?.featured_offer_id ?? 'null'})
               </span>
-              {sdkResponse.synced_at && (
-                <span className="text-slate-500">Synced {new Date(sdkResponse.synced_at).toLocaleTimeString()}</span>
+              {(sdkStoreResponse?.synced_at || sdkResponse?.synced_at) && (
+                <span className="text-slate-500">
+                  Synced{' '}
+                  {new Date(
+                    sdkStoreResponse?.synced_at || sdkResponse?.synced_at || ''
+                  ).toLocaleTimeString()}
+                </span>
               )}
             </div>
 
-            {Array.isArray(sdkResponse.products) && sdkResponse.products.length > 0 && (
+            {Array.isArray(sdkStoreResponse?.offers) && sdkStoreResponse.offers.length > 0 && (
+              <div className="space-y-2">
+                <p className="font-semibold text-slate-700 dark:text-slate-300">
+                  Live 24h Store Offers (<code className="font-mono">/api/v1/sdk/store</code>)
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {sdkStoreResponse.offers.map((offer) => (
+                    <div
+                      key={`offer-${offer.id}`}
+                      className="space-y-1 rounded-lg border border-blue-200 bg-blue-50/30 p-3 dark:border-blue-900/50 dark:bg-blue-950/10"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate font-semibold text-slate-900 dark:text-slate-100">
+                          {offer.title || offer.name}
+                        </p>
+                        <span
+                          className={`font-mono text-[10px] font-semibold ${
+                            offer.is_active ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'
+                          }`}
+                        >
+                          {offer.is_active ? 'ACTIVE' : 'EXPIRED'}
+                        </span>
+                      </div>
+                      <p className="font-mono text-[10px] text-slate-500">
+                        id: {offer.id} · badge: {offer.badge || '-'} · cta: {offer.cta_label || '-'}
+                      </p>
+                      <p className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                        +{offer.bonus_moves ?? 0} moves · {offer.score_surge ?? 1}x surge ·{' '}
+                        {offer.duration_hours ?? 24}h
+                      </p>
+                      {offer.expires_at && (
+                        <p className="truncate font-mono text-[10px] text-slate-500">
+                          expires_at: {offer.expires_at}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {Array.isArray(sdkResponse?.products) && sdkResponse.products.length > 0 && (
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {sdkResponse.products.map((sp) => (
                   <div
@@ -1156,8 +1498,33 @@ export const AppProductsTab: React.FC<{
               </div>
             )}
 
+            <div className="flex items-center gap-2 font-mono text-[11px]">
+              <button
+                type="button"
+                onClick={() => setSdkJsonView('store')}
+                className={`rounded border px-2.5 py-1 ${
+                  sdkJsonView === 'store'
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                }`}
+              >
+                /api/v1/sdk/store JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => setSdkJsonView('products')}
+                className={`rounded border px-2.5 py-1 ${
+                  sdkJsonView === 'products'
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                }`}
+              >
+                /api/v1/sdk/products JSON
+              </button>
+            </div>
+
             <pre className="max-h-56 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-slate-950">
-              {sdkRawJson}
+              {sdkJsonView === 'store' ? sdkStoreRawJson || sdkRawJson : sdkRawJson}
             </pre>
           </div>
         )}

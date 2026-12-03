@@ -36,17 +36,20 @@ import { formatBrandingForAdmin, formatBrandingForSdk } from '../../lib/appBrand
 import { toCsv } from '../../lib/csv.ts';
 import {
   derivePackageNameFromInput,
+  extractAdControls,
   extractAppVersionCode,
   extractConnectionConfig,
   extractFirebaseMetadata,
   normalizePackageName,
   parseQuickConnectJson,
   parseVersionCode,
+  sanitizeAdControlsPatch,
   sanitizeConnectionConfig,
   validateFirebaseAppId,
   validateFirebaseProjectId,
   validateFirebaseProjectNumber,
   validateFirebaseStorageBucket,
+  withAdControlsSettings,
   withConnectionSettings,
 } from '../../lib/packageSync.ts';
 import { computeSha256, generateSessionToken, generateUid, sanitizeText } from '../../lib/security.ts';
@@ -412,12 +415,17 @@ function formatAppRecord(app: typeof connectedApps.$inferSelect, origin?: string
   });
   const versionCode = extractAppVersionCode(app.settingsJson);
   const branding = formatBrandingForAdmin(app, origin);
+  const adControls = extractAdControls(app.settingsJson, {
+    adsEnabled: app.adsEnabled,
+    admobAppId: app.admobAppId,
+  });
   return {
     ...app,
     webhookSecret: undefined,
     hasWebhookSecret: Boolean(app.webhookSecret),
     logoUrl: branding.logoUrl,
     branding,
+    adControls,
     versionCode,
     connectionConfig,
     firebaseProjectId: fb.firebase_project_id,
@@ -1267,44 +1275,46 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
     const existing = existingRows[0];
     if (!existing) return errorResponse(404, 'Connected app not found.');
 
-    const body = await readJsonBody<{
-      name?: string;
-      app_name?: string;
-      appName?: string;
-      platform?: string;
-      packageName?: string;
-      package_name?: string;
-      packageOrDomain?: string;
-      description?: string;
-      status?: string;
-      currentVersion?: string;
-      version_name?: string;
-      versionName?: string;
-      version_code?: number | string;
-      versionCode?: number | string;
-      minSupportedVersion?: string;
-      forceUpdate?: boolean;
-      maintenanceMessage?: string;
-      admobAppId?: string;
-      adsEnabled?: boolean;
-      firebase_project_id?: string;
-      firebaseProjectId?: string;
-      firebase_app_id?: string;
-      firebaseAppId?: string;
-      firebase_project_number?: string;
-      firebaseProjectNumber?: string;
-      firebase_storage_bucket?: string;
-      firebaseStorageBucket?: string;
-      connection_config?: string | Record<string, unknown>;
-      connectionConfig?: string | Record<string, unknown>;
-      healthStatus?: string;
-      integrationMode?: string;
-      backendBaseUrl?: string;
-      manifestUrl?: string;
-      enabledModules?: string[];
-      settingsJson?: Record<string, unknown>;
-      rotateWebhookSecret?: boolean;
-    }>(ctx.request);
+    const body = await readJsonBody<
+      Record<string, unknown> & {
+        name?: string;
+        app_name?: string;
+        appName?: string;
+        platform?: string;
+        packageName?: string;
+        package_name?: string;
+        packageOrDomain?: string;
+        description?: string;
+        status?: string;
+        currentVersion?: string;
+        version_name?: string;
+        versionName?: string;
+        version_code?: number | string;
+        versionCode?: number | string;
+        minSupportedVersion?: string;
+        forceUpdate?: boolean;
+        maintenanceMessage?: string;
+        admobAppId?: string;
+        adsEnabled?: boolean;
+        firebase_project_id?: string;
+        firebaseProjectId?: string;
+        firebase_app_id?: string;
+        firebaseAppId?: string;
+        firebase_project_number?: string;
+        firebaseProjectNumber?: string;
+        firebase_storage_bucket?: string;
+        firebaseStorageBucket?: string;
+        connection_config?: string | Record<string, unknown>;
+        connectionConfig?: string | Record<string, unknown>;
+        healthStatus?: string;
+        integrationMode?: string;
+        backendBaseUrl?: string;
+        manifestUrl?: string;
+        enabledModules?: string[];
+        settingsJson?: Record<string, unknown>;
+        rotateWebhookSecret?: boolean;
+      }
+    >(ctx.request);
 
     const patchConnCheck = sanitizeConnectionConfig(body.connection_config ?? body.connectionConfig);
     if (patchConnCheck.error) {
@@ -1407,6 +1417,37 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
 
     const nextVersionRaw = body.version_name ?? body.versionName ?? body.currentVersion;
     const nextVersionCodeRaw = body.version_code ?? body.versionCode;
+    const currentAdControls = extractAdControls(existing.settingsJson, {
+      adsEnabled: existing.adsEnabled,
+      admobAppId: existing.admobAppId,
+    });
+    const nextAdControls = sanitizeAdControlsPatch(body, currentAdControls);
+    const adControlsChanged = JSON.stringify(nextAdControls) !== JSON.stringify(currentAdControls);
+
+    const mergedSettings = withAdControlsSettings(
+      withConnectionSettings(
+        body.settingsJson && typeof body.settingsJson === 'object'
+          ? {
+              ...((existing.settingsJson as Record<string, unknown>) || {}),
+              ...(body.settingsJson as Record<string, unknown>),
+            }
+          : existing.settingsJson,
+        {
+          versionCode:
+            nextVersionCodeRaw !== undefined
+              ? parseVersionCode(nextVersionCodeRaw, extractAppVersionCode(existing.settingsJson))
+              : undefined,
+          connectionConfig: {
+            ...patchConnCheck.value,
+            firebase_project_id: patchFbProject ? patchFbProject.value : undefined,
+            firebase_app_id: patchFbApp ? patchFbApp.value : undefined,
+            firebase_project_number: patchFbNum ? patchFbNum.value : undefined,
+            firebase_storage_bucket: patchFbBucket ? patchFbBucket.value : undefined,
+          },
+        }
+      ),
+      nextAdControls
+    );
 
     const updated = await ctx.db
       .update(connectedApps)
@@ -1429,9 +1470,8 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
         forceUpdate:
           typeof body.forceUpdate === 'boolean' ? body.forceUpdate : existing.forceUpdate,
         maintenanceMessage: nextMaintenanceMessage,
-        admobAppId:
-          body.admobAppId !== undefined ? sanitizeText(body.admobAppId, 120) : existing.admobAppId,
-        adsEnabled: typeof body.adsEnabled === 'boolean' ? body.adsEnabled : existing.adsEnabled,
+        admobAppId: nextAdControls.admob_app_id,
+        adsEnabled: nextAdControls.ads_enabled,
         healthStatus: ['healthy', 'degraded', 'offline'].includes(body.healthStatus || '')
           ? (body.healthStatus as string)
           : existing.healthStatus,
@@ -1447,27 +1487,7 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
         enabledModules: Array.isArray(body.enabledModules)
           ? body.enabledModules.map((m) => sanitizeText(m, 50)).filter(Boolean)
           : existing.enabledModules,
-        settingsJson: withConnectionSettings(
-          body.settingsJson && typeof body.settingsJson === 'object'
-            ? {
-                ...((existing.settingsJson as Record<string, unknown>) || {}),
-                ...(body.settingsJson as Record<string, unknown>),
-              }
-            : existing.settingsJson,
-          {
-            versionCode:
-              nextVersionCodeRaw !== undefined
-                ? parseVersionCode(nextVersionCodeRaw, extractAppVersionCode(existing.settingsJson))
-                : undefined,
-            connectionConfig: {
-              ...patchConnCheck.value,
-              firebase_project_id: patchFbProject ? patchFbProject.value : undefined,
-              firebase_app_id: patchFbApp ? patchFbApp.value : undefined,
-              firebase_project_number: patchFbNum ? patchFbNum.value : undefined,
-              firebase_storage_bucket: patchFbBucket ? patchFbBucket.value : undefined,
-            },
-          }
-        ),
+        settingsJson: mergedSettings,
         webhookSecret: body.rotateWebhookSecret
           ? `whsec_${generateSessionToken().slice(0, 32)}`
           : existing.webhookSecret,
@@ -1510,6 +1530,7 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       nextVersionCodeRaw !== undefined ||
       body.minSupportedVersion !== undefined ||
       typeof body.forceUpdate === 'boolean' ||
+      adControlsChanged ||
       typeof body.adsEnabled === 'boolean' ||
       body.admobAppId !== undefined ||
       Boolean(
@@ -2621,9 +2642,9 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       },
       branding: sdkBranding,
       ads: {
-        enabled: app.adsEnabled,
-        admobAppId: app.admobAppId,
-        placements: app.adsEnabled ? ads : [],
+        ...remotePayload.ads,
+        admobAppId: remotePayload.ads.admob_app_id,
+        placements: remotePayload.ads.ads_enabled ? ads : [],
       },
       featureFlags: cleanFlags,
       collections,

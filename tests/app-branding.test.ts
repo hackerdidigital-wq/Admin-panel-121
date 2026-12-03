@@ -138,6 +138,9 @@ test('appBranding pure helpers validate colors, theme modes, URLs, and SDK seria
   assert.equal(sdk.splash.image_url, 'https://cdn.example.com/splash.png');
   assert.equal(sdk.theme_mode, 'dark');
   assert.equal(sdk.colors.primary, '#e11d48');
+  assert.equal(sdk.colors.primary_color_hex, '#e11d48');
+  assert.equal(sdk.primary_color_hex, '#e11d48');
+  assert.equal(sdk.accent_color_hex, sdk.colors.accent);
 });
 
 test('End-to-End Admin Branding (Name, Logo, Home Photo, Splash Screen, Light/Dark Theme) Syncs Live to Connected Apps with Isolation', async () => {
@@ -286,10 +289,12 @@ test('End-to-End Admin Branding (Name, Logo, Home Photo, Splash Screen, Light/Da
       ok: boolean;
       app_name: string;
       theme_mode: string;
+      primary_color_hex: string;
+      accent_color_hex: string;
       logo_url: string;
       home_image_url: string;
       splash_image_url: string;
-      colors: { primary: string; background: string };
+      colors: { primary: string; background: string; primary_color_hex: string; accent_color_hex: string };
       splash: { title: string; duration_ms: number; bg_color: string };
       home_screen: { title: string; image_url: string };
       links: { support_email: string };
@@ -299,6 +304,10 @@ test('End-to-End Admin Branding (Name, Logo, Home Photo, Splash Screen, Light/Da
     assert.equal(sdkBranding.app_name, 'Candy Mind Match Live');
     assert.equal(sdkBranding.theme_mode, 'dark');
     assert.equal(sdkBranding.colors.primary, '#ec4899');
+    assert.equal(sdkBranding.colors.primary_color_hex, '#ec4899');
+    assert.equal(sdkBranding.colors.accent_color_hex, '#10b981');
+    assert.equal(sdkBranding.primary_color_hex, '#ec4899');
+    assert.equal(sdkBranding.accent_color_hex, '#10b981');
     assert.equal(sdkBranding.colors.background, '#0b1120');
     assert.equal(sdkBranding.splash.duration_ms, 2800);
     assert.equal(sdkBranding.home_screen.title, 'Welcome Champions');

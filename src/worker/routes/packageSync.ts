@@ -18,7 +18,9 @@ import {
 } from '../../lib/appDiscovery.ts';
 import { formatBrandingForSdk } from '../../lib/appBranding.ts';
 import {
+  DEDICATED_AD_CONTROL_KEY_SET,
   deriveAppNameFromPackage,
+  extractAdControls,
   extractAppVersionCode,
   extractConnectionConfig,
   extractHeartbeatDeviceInfo,
@@ -26,6 +28,7 @@ import {
   normalizePackageName,
   parseFlexibleTimestampMs,
   parseVersionCode,
+  sanitizeAdControlsPatch,
   sanitizeBannerUrl,
   sanitizeRemoteBanner,
   sanitizeRemoteFlags,
@@ -34,6 +37,7 @@ import {
   validateFirebaseProjectId,
   validateFirebaseProjectNumber,
   validateFirebaseStorageBucket,
+  withAdControlsSettings,
   withConnectionSettings,
   withFirebaseSettings,
   type RemoteFlagScalar,
@@ -115,10 +119,17 @@ export function buildRemoteConfigPayload(params: {
     }
   }
 
+  const adControls = extractAdControls(app.settingsJson, {
+    adsEnabled: app.adsEnabled,
+    admobAppId: app.admobAppId,
+    flagsJson: remoteConfig?.flagsJson,
+  });
+
   const customFlags = sanitizeRemoteFlags(remoteConfig?.flagsJson);
   for (const [k, v] of Object.entries(customFlags)) {
     scalarFlags[k] = v;
   }
+  Object.assign(scalarFlags, adControls);
 
   const banner = sanitizeRemoteBanner(remoteConfig?.bannerJson);
   const maintenance = Boolean(app.status === 'maintenance' || remoteConfig?.maintenance);
@@ -167,8 +178,8 @@ export function buildRemoteConfigPayload(params: {
     },
     banner,
     ads: {
-      enabled: Boolean(app.adsEnabled),
-      admob_app_id: app.admobAppId || '',
+      enabled: adControls.ads_enabled,
+      ...adControls,
     },
     firebase: {
       configured: Boolean(conn.firebase_project_id || conn.firebase_app_id),
@@ -1069,37 +1080,42 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       .limit(1);
     const existingRemote = existingRemoteRows[0] ?? null;
 
-    const body = await readJsonBody<{
-      maintenance?: boolean;
-      kill_switch?: boolean;
-      killSwitch?: boolean;
-      maintenance_message?: string;
-      maintenanceMessage?: string;
-      banner?: Record<string, unknown>;
-      flags?: Record<string, unknown>;
-      current_version?: string;
-      currentVersion?: string;
-      version_code?: number | string;
-      versionCode?: number | string;
-      min_supported_version?: string;
-      minSupportedVersion?: string;
-      force_update?: boolean;
-      forceUpdate?: boolean;
-      ads_enabled?: boolean;
-      adsEnabled?: boolean;
-      admob_app_id?: string;
-      admobAppId?: string;
-      firebase_project_id?: string;
-      firebaseProjectId?: string;
-      firebase_app_id?: string;
-      firebaseAppId?: string;
-      firebase_project_number?: string;
-      firebaseProjectNumber?: string;
-      firebase_storage_bucket?: string;
-      firebaseStorageBucket?: string;
-      require_sdk_key?: boolean;
-      requireSdkKey?: boolean;
-    }>(ctx.request);
+    const body = await readJsonBody<
+      Record<string, unknown> & {
+        maintenance?: boolean;
+        kill_switch?: boolean;
+        killSwitch?: boolean;
+        maintenance_message?: string;
+        maintenanceMessage?: string;
+        banner?: Record<string, unknown>;
+        flags?: Record<string, unknown>;
+        ads?: Record<string, unknown>;
+        ad_controls?: Record<string, unknown>;
+        adControls?: Record<string, unknown>;
+        current_version?: string;
+        currentVersion?: string;
+        version_code?: number | string;
+        versionCode?: number | string;
+        min_supported_version?: string;
+        minSupportedVersion?: string;
+        force_update?: boolean;
+        forceUpdate?: boolean;
+        ads_enabled?: boolean;
+        adsEnabled?: boolean;
+        admob_app_id?: string;
+        admobAppId?: string;
+        firebase_project_id?: string;
+        firebaseProjectId?: string;
+        firebase_app_id?: string;
+        firebaseAppId?: string;
+        firebase_project_number?: string;
+        firebaseProjectNumber?: string;
+        firebase_storage_bucket?: string;
+        firebaseStorageBucket?: string;
+        require_sdk_key?: boolean;
+        requireSdkKey?: boolean;
+      }
+    >(ctx.request);
 
     const fbProjectRaw = body.firebase_project_id ?? body.firebaseProjectId;
     const fbAppRaw = body.firebase_app_id ?? body.firebaseAppId;
@@ -1143,14 +1159,27 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
           'Scheduled maintenance is in progress.'
         : existingRemote?.maintenanceMessage || app.maintenanceMessage;
 
+    const currentAdControls = extractAdControls(app.settingsJson, {
+      adsEnabled: app.adsEnabled,
+      admobAppId: app.admobAppId,
+      flagsJson: existingRemote?.flagsJson,
+    });
+    const nextAdControls = sanitizeAdControlsPatch(body, currentAdControls);
+
     const nextBanner =
       body.banner !== undefined
         ? sanitizeRemoteBanner(body.banner)
         : sanitizeRemoteBanner(existingRemote?.bannerJson);
-    const nextFlags =
+    const rawNextFlags =
       body.flags !== undefined
         ? sanitizeRemoteFlags(body.flags)
         : sanitizeRemoteFlags(existingRemote?.flagsJson);
+    const nextFlags: Record<string, RemoteFlagScalar> = {};
+    for (const [k, v] of Object.entries(rawNextFlags)) {
+      if (!DEDICATED_AD_CONTROL_KEY_SET.has(k)) {
+        nextFlags[k] = v;
+      }
+    }
 
     const pkg = app.packageName || app.packageOrDomain || '';
     const now = new Date();
@@ -1183,7 +1212,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       })
       .returning();
 
-    // Synchronize connected_apps status, version, ad & optional Firebase metadata cleanly
+    // Synchronize connected_apps status, version, ad controls & optional Firebase metadata cleanly
     let currentSettings = { ...((app.settingsJson as Record<string, unknown>) || {}) };
     if (body.require_sdk_key !== undefined || body.requireSdkKey !== undefined) {
       currentSettings.requireSdkKeyForPackageSync = Boolean(
@@ -1204,6 +1233,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         firebaseStorageBucket: fbBucketChecked ? fbBucketChecked.value : undefined,
       });
     }
+    currentSettings = withAdControlsSettings(currentSettings, nextAdControls);
 
     const nextAppStatus =
       app.status === 'disconnected'
@@ -1221,14 +1251,6 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       typeof (body.force_update ?? body.forceUpdate) === 'boolean'
         ? Boolean(body.force_update ?? body.forceUpdate)
         : app.forceUpdate;
-    const nextAdsEnabled =
-      typeof (body.ads_enabled ?? body.adsEnabled) === 'boolean'
-        ? Boolean(body.ads_enabled ?? body.adsEnabled)
-        : app.adsEnabled;
-    const nextAdmobAppId =
-      body.admob_app_id !== undefined || body.admobAppId !== undefined
-        ? sanitizeText(body.admob_app_id ?? body.admobAppId, 120)
-        : app.admobAppId;
 
     const updatedAppRows = await ctx.db
       .update(connectedApps)
@@ -1238,8 +1260,8 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         currentVersion: nextCurrentVersion,
         minSupportedVersion: nextMinVersion,
         forceUpdate: nextForceUpdate,
-        adsEnabled: nextAdsEnabled,
-        admobAppId: nextAdmobAppId,
+        adsEnabled: nextAdControls.ads_enabled,
+        admobAppId: nextAdControls.admob_app_id,
         settingsJson: currentSettings,
         updatedAt: now,
       })
@@ -1286,6 +1308,8 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         package_name: pkg,
         maintenance: nextMaintenance,
         kill_switch: nextKillSwitch,
+        ads_enabled: nextAdControls.ads_enabled,
+        periodic_ad_interval_seconds: nextAdControls.periodic_ad_interval_seconds,
         flagsCount: Object.keys(nextFlags).length,
       },
       ipAddress: ctx.clientIp,

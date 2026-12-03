@@ -735,5 +735,254 @@ export function parseQuickConnectJson(rawText: string): {
   };
 }
 
+export interface AppAdControlsConfig {
+  ads_enabled: boolean;
+  banner_ads_enabled: boolean;
+  interstitial_ads_enabled: boolean;
+  rewarded_ads_enabled: boolean;
+  admob_app_id: string;
+  banner_ad_unit_id: string;
+  interstitial_ad_unit_id: string;
+  rewarded_ad_unit_id: string;
+  periodic_ad_interval_seconds: number;
+  ad_on_three_stars_enabled: boolean;
+  ad_on_level_unlock_enabled: boolean;
+  show_banner_on_home: boolean;
+  show_banner_on_map: boolean;
+  show_banner_on_game: boolean;
+}
+
+export const DEDICATED_AD_CONTROL_KEYS = [
+  'ads_enabled',
+  'banner_ads_enabled',
+  'interstitial_ads_enabled',
+  'rewarded_ads_enabled',
+  'admob_app_id',
+  'banner_ad_unit_id',
+  'interstitial_ad_unit_id',
+  'rewarded_ad_unit_id',
+  'periodic_ad_interval_seconds',
+  'ad_on_three_stars_enabled',
+  'ad_on_level_unlock_enabled',
+  'show_banner_on_home',
+  'show_banner_on_map',
+  'show_banner_on_game',
+] as const;
+
+export const DEDICATED_AD_CONTROL_KEY_SET = new Set<string>(DEDICATED_AD_CONTROL_KEYS);
+
+const AD_UNIT_SAFE_RE = /^[a-zA-Z0-9~/_.-]+$/;
+
+export function sanitizeAdUnitId(raw: unknown): string {
+  const cleaned = sanitizeText(raw, 120).replace(/\s+/g, '');
+  if (!cleaned) return '';
+  if (!AD_UNIT_SAFE_RE.test(cleaned)) return '';
+  return cleaned;
+}
+
+export function clampPeriodicAdIntervalSeconds(raw: unknown, fallback = 180): number {
+  const safeFallback =
+    Number.isFinite(fallback) ? Math.max(120, Math.min(300, Math.round(fallback))) : 180;
+  if (raw === undefined || raw === null || raw === '') return safeFallback;
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num)) return safeFallback;
+  return Math.max(120, Math.min(300, Math.round(num)));
+}
+
+function parseOptionalBoolFlag(raw: unknown): boolean | undefined {
+  if (typeof raw === 'boolean') return raw;
+  if (raw === 1 || raw === '1' || raw === 'true') return true;
+  if (raw === 0 || raw === '0' || raw === 'false') return false;
+  return undefined;
+}
+
+export function extractAdControls(
+  settingsJson: unknown,
+  fallback?: {
+    adsEnabled?: boolean;
+    admobAppId?: string;
+    flagsJson?: unknown;
+  }
+): AppAdControlsConfig {
+  const settings =
+    settingsJson && typeof settingsJson === 'object' && !Array.isArray(settingsJson)
+      ? (settingsJson as Record<string, unknown>)
+      : {};
+  const stored =
+    settings.adControls && typeof settings.adControls === 'object' && !Array.isArray(settings.adControls)
+      ? (settings.adControls as Record<string, unknown>)
+      : {};
+  const flagsRec =
+    fallback?.flagsJson && typeof fallback.flagsJson === 'object' && !Array.isArray(fallback.flagsJson)
+      ? (fallback.flagsJson as Record<string, unknown>)
+      : {};
+
+  const pickBool = (key: string, camelKey: string, defaultVal: boolean): boolean => {
+    const fromStored = parseOptionalBoolFlag(stored[key] ?? stored[camelKey]);
+    if (fromStored !== undefined) return fromStored;
+    const fromFlags = parseOptionalBoolFlag(flagsRec[key] ?? flagsRec[camelKey]);
+    if (fromFlags !== undefined) return fromFlags;
+    return defaultVal;
+  };
+
+  const adsEnabled =
+    fallback?.adsEnabled !== undefined
+      ? Boolean(fallback.adsEnabled)
+      : pickBool('ads_enabled', 'adsEnabled', true);
+
+  const admobAppId =
+    sanitizeAdUnitId(
+      fallback?.admobAppId !== undefined
+        ? fallback.admobAppId
+        : stored.admob_app_id ?? stored.admobAppId ?? flagsRec.admob_app_id
+    ) || '';
+
+  return {
+    ads_enabled: adsEnabled,
+    banner_ads_enabled: pickBool('banner_ads_enabled', 'bannerAdsEnabled', true),
+    interstitial_ads_enabled: pickBool('interstitial_ads_enabled', 'interstitialAdsEnabled', true),
+    rewarded_ads_enabled: pickBool('rewarded_ads_enabled', 'rewardedAdsEnabled', true),
+    admob_app_id: admobAppId,
+    banner_ad_unit_id: sanitizeAdUnitId(
+      stored.banner_ad_unit_id ?? stored.bannerAdUnitId ?? flagsRec.banner_ad_unit_id
+    ),
+    interstitial_ad_unit_id: sanitizeAdUnitId(
+      stored.interstitial_ad_unit_id ?? stored.interstitialAdUnitId ?? flagsRec.interstitial_ad_unit_id
+    ),
+    rewarded_ad_unit_id: sanitizeAdUnitId(
+      stored.rewarded_ad_unit_id ?? stored.rewardedAdUnitId ?? flagsRec.rewarded_ad_unit_id
+    ),
+    periodic_ad_interval_seconds: clampPeriodicAdIntervalSeconds(
+      stored.periodic_ad_interval_seconds ??
+        stored.periodicAdIntervalSeconds ??
+        flagsRec.periodic_ad_interval_seconds,
+      180
+    ),
+    ad_on_three_stars_enabled: pickBool('ad_on_three_stars_enabled', 'adOnThreeStarsEnabled', true),
+    ad_on_level_unlock_enabled: pickBool(
+      'ad_on_level_unlock_enabled',
+      'adOnLevelUnlockEnabled',
+      true
+    ),
+    show_banner_on_home: pickBool('show_banner_on_home', 'showBannerOnHome', true),
+    show_banner_on_map: pickBool('show_banner_on_map', 'showBannerOnMap', true),
+    show_banner_on_game: pickBool('show_banner_on_game', 'showBannerOnGame', true),
+  };
+}
+
+export function sanitizeAdControlsPatch(
+  rawBody: unknown,
+  current: AppAdControlsConfig
+): AppAdControlsConfig {
+  const root =
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)
+      ? (rawBody as Record<string, unknown>)
+      : {};
+  const nestedAds =
+    root.ads && typeof root.ads === 'object' && !Array.isArray(root.ads)
+      ? (root.ads as Record<string, unknown>)
+      : root.ad_controls && typeof root.ad_controls === 'object' && !Array.isArray(root.ad_controls)
+        ? (root.ad_controls as Record<string, unknown>)
+        : root.adControls && typeof root.adControls === 'object' && !Array.isArray(root.adControls)
+          ? (root.adControls as Record<string, unknown>)
+          : {};
+  const nestedFlags =
+    root.flags && typeof root.flags === 'object' && !Array.isArray(root.flags)
+      ? (root.flags as Record<string, unknown>)
+      : {};
+
+  const pickVal = (snake: string, camel: string) => {
+    for (const src of [root, nestedAds, nestedFlags]) {
+      if (src[snake] !== undefined) return src[snake];
+      if (src[camel] !== undefined) return src[camel];
+    }
+    return undefined;
+  };
+
+  const resolveBool = (snake: string, camel: string, prev: boolean, altSnake?: string): boolean => {
+    const raw = pickVal(snake, camel) ?? (altSnake ? pickVal(altSnake, camel) : undefined);
+    const parsed = parseOptionalBoolFlag(raw);
+    return parsed !== undefined ? parsed : prev;
+  };
+
+  const rawAdmob = pickVal('admob_app_id', 'admobAppId');
+  const rawBannerUnit = pickVal('banner_ad_unit_id', 'bannerAdUnitId');
+  const rawInterUnit = pickVal('interstitial_ad_unit_id', 'interstitialAdUnitId');
+  const rawRewardedUnit = pickVal('rewarded_ad_unit_id', 'rewardedAdUnitId');
+  const rawInterval = pickVal('periodic_ad_interval_seconds', 'periodicAdIntervalSeconds');
+
+  return {
+    ads_enabled: resolveBool('ads_enabled', 'adsEnabled', current.ads_enabled, 'enabled'),
+    banner_ads_enabled: resolveBool(
+      'banner_ads_enabled',
+      'bannerAdsEnabled',
+      current.banner_ads_enabled
+    ),
+    interstitial_ads_enabled: resolveBool(
+      'interstitial_ads_enabled',
+      'interstitialAdsEnabled',
+      current.interstitial_ads_enabled
+    ),
+    rewarded_ads_enabled: resolveBool(
+      'rewarded_ads_enabled',
+      'rewardedAdsEnabled',
+      current.rewarded_ads_enabled
+    ),
+    admob_app_id: rawAdmob !== undefined ? sanitizeAdUnitId(rawAdmob) : current.admob_app_id,
+    banner_ad_unit_id:
+      rawBannerUnit !== undefined ? sanitizeAdUnitId(rawBannerUnit) : current.banner_ad_unit_id,
+    interstitial_ad_unit_id:
+      rawInterUnit !== undefined
+        ? sanitizeAdUnitId(rawInterUnit)
+        : current.interstitial_ad_unit_id,
+    rewarded_ad_unit_id:
+      rawRewardedUnit !== undefined
+        ? sanitizeAdUnitId(rawRewardedUnit)
+        : current.rewarded_ad_unit_id,
+    periodic_ad_interval_seconds:
+      rawInterval !== undefined
+        ? clampPeriodicAdIntervalSeconds(rawInterval, current.periodic_ad_interval_seconds)
+        : current.periodic_ad_interval_seconds,
+    ad_on_three_stars_enabled: resolveBool(
+      'ad_on_three_stars_enabled',
+      'adOnThreeStarsEnabled',
+      current.ad_on_three_stars_enabled
+    ),
+    ad_on_level_unlock_enabled: resolveBool(
+      'ad_on_level_unlock_enabled',
+      'adOnLevelUnlockEnabled',
+      current.ad_on_level_unlock_enabled
+    ),
+    show_banner_on_home: resolveBool(
+      'show_banner_on_home',
+      'showBannerOnHome',
+      current.show_banner_on_home
+    ),
+    show_banner_on_map: resolveBool(
+      'show_banner_on_map',
+      'showBannerOnMap',
+      current.show_banner_on_map
+    ),
+    show_banner_on_game: resolveBool(
+      'show_banner_on_game',
+      'showBannerOnGame',
+      current.show_banner_on_game
+    ),
+  };
+}
+
+export function withAdControlsSettings(
+  currentSettings: unknown,
+  adControls: AppAdControlsConfig
+): Record<string, unknown> {
+  const base =
+    currentSettings && typeof currentSettings === 'object' && !Array.isArray(currentSettings)
+      ? { ...(currentSettings as Record<string, unknown>) }
+      : {};
+  base.adControls = adControls;
+  return base;
+}
+
+
 
 

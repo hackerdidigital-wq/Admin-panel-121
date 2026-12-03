@@ -10,8 +10,12 @@ import {
   normalizeCurrency,
   normalizeItemType,
   normalizeProductStatus,
+  parseBonusMoves,
+  parseOfferDurationHours,
   parseProductStock,
+  parseScoreSurge,
   resolveAbsoluteMediaUrl,
+  resolveOfferMetadataPatch,
   resolveProductPricingInput,
   sanitizeGalleryUrls,
   sanitizeProductImageUrl,
@@ -744,3 +748,167 @@ test('/api/v1/sdk/store ignores rolled-back releases, includes global flags, and
     close();
   }
 });
+
+test('24-Hour Timed Offers: featured_offer_id, bonus_moves, score_surge, cta_label, expiration & timer restart on /api/v1/sdk/store', async () => {
+  assert.equal(parseOfferDurationHours(24), 24);
+  assert.equal(parseOfferDurationHours(9999), 8760);
+  assert.equal(parseOfferDurationHours(-1), null);
+  assert.equal(parseBonusMoves('5'), 5);
+  assert.equal(parseScoreSurge('2.5'), 2.5);
+
+  const nowMs = Date.parse('2026-06-01T12:00:00.000Z');
+  const offerPatch = resolveOfferMetadataPatch({
+    body: {
+      cta_label: 'Claim 24h Boost',
+      bonus_moves: 5,
+      score_surge: 2,
+      duration_hours: 24,
+      reset_offer_timer: true,
+    },
+    baseMetadata: {},
+    nextStatus: 'published',
+    nowMs,
+  });
+  assert.equal(offerPatch.cta_label, 'Claim 24h Boost');
+  assert.equal(offerPatch.bonus_moves, 5);
+  assert.equal(offerPatch.score_surge, 2);
+  assert.equal(offerPatch.duration_hours, 24);
+  assert.equal(offerPatch.expires_at_ms, nowMs + 24 * 3_600_000);
+
+  const { env, close } = createTestEnv();
+  try {
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(setupRes.status, 201);
+    const cookie = extractCookieValue(setupRes);
+
+    const appRes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Candy Mind Match',
+        package_name: 'com.cyberking.candymindmatch',
+        platform: 'android',
+        version_name: '1.1.0',
+        version_code: 10,
+      },
+    });
+    assert.equal(appRes.status, 201);
+    const { app } = (await appRes.json()) as { app: { id: number } };
+
+    // 1. Create & publish a 24h featured offer
+    const offerRes = await apiCall(env, 'POST', `/api/apps/${app.id}/products`, {
+      cookie,
+      body: {
+        name: '24h Sugar Rush Boost',
+        item_type: 'offer',
+        category: 'offers',
+        description: 'Unlock 5 extra moves and 2x score surge for 24 hours.',
+        price: 0,
+        offer_label: '24H FLASH',
+        cta_label: 'Claim 24h Boost',
+        bonus_moves: 5,
+        score_surge: 2,
+        duration_hours: 24,
+        status: 'published',
+        is_featured: true,
+      },
+    });
+    assert.equal(offerRes.status, 201);
+    const createdOffer = (await offerRes.json()) as { product: { id: number } };
+
+    const storeRes1 = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/store?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(storeRes1.status, 200);
+    assert.equal(
+      storeRes1.headers.get('cache-control'),
+      'no-store, no-cache, must-revalidate, max-age=0'
+    );
+    const storeJson1 = (await storeRes1.json()) as {
+      featured_offer_id: number | null;
+      offers: Array<{
+        id: number;
+        title: string;
+        description: string;
+        badge: string;
+        cta_label: string;
+        bonus_moves: number | null;
+        score_surge: number | null;
+        duration_hours: number | null;
+        expires_at: string | null;
+        expires_at_ms: number | null;
+        is_active: boolean;
+      }>;
+    };
+    assert.equal(storeJson1.featured_offer_id, createdOffer.product.id);
+    assert.equal(storeJson1.offers.length, 1);
+    const o1 = storeJson1.offers[0];
+    assert.equal(o1.id, createdOffer.product.id);
+    assert.equal(o1.title, '24h Sugar Rush Boost');
+    assert.equal(o1.badge, '24H FLASH');
+    assert.equal(o1.cta_label, 'Claim 24h Boost');
+    assert.equal(o1.bonus_moves, 5);
+    assert.equal(o1.score_surge, 2);
+    assert.equal(o1.duration_hours, 24);
+    assert.ok(o1.expires_at);
+    assert.ok((o1.expires_at_ms ?? 0) > Date.now());
+    assert.equal(o1.is_active, true);
+
+    // 2. Simulate an expired offer -> is_active becomes false & featured_offer_id clears
+    const expirePatch = await apiCall(
+      env,
+      'PATCH',
+      `/api/apps/${app.id}/products/${createdOffer.product.id}`,
+      {
+        cookie,
+        body: {
+          expires_at: new Date(Date.now() - 60_000).toISOString(),
+        },
+      }
+    );
+    assert.equal(expirePatch.status, 200);
+
+    const storeRes2 = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/store?package_name=com.cyberking.candymindmatch'
+    );
+    const storeJson2 = (await storeRes2.json()) as {
+      featured_offer_id: number | null;
+      offers: Array<{ is_active: boolean }>;
+    };
+    assert.equal(storeJson2.offers[0].is_active, false);
+    assert.equal(storeJson2.featured_offer_id, null);
+
+    // 3. Restart 24h timer via publish endpoint -> expires_at resets to future & is_active becomes true again
+    const restartRes = await apiCall(
+      env,
+      'POST',
+      `/api/apps/${app.id}/products/${createdOffer.product.id}/publish`,
+      {
+        cookie,
+        body: { reset_offer_timer: true, duration_hours: 24 },
+      }
+    );
+    assert.equal(restartRes.status, 200);
+
+    const storeRes3 = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/store?package_name=com.cyberking.candymindmatch'
+    );
+    const storeJson3 = (await storeRes3.json()) as {
+      featured_offer_id: number | null;
+      offers: Array<{ is_active: boolean; expires_at_ms: number | null }>;
+    };
+    assert.equal(storeJson3.offers[0].is_active, true);
+    assert.equal(storeJson3.featured_offer_id, createdOffer.product.id);
+    assert.ok((storeJson3.offers[0].expires_at_ms ?? 0) > Date.now() + 23 * 3_600_000);
+  } finally {
+    close();
+  }
+});
+

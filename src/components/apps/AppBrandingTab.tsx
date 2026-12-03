@@ -81,6 +81,8 @@ interface LiveSdkBrandingCheckResult {
     app_name?: string;
     package_name?: string;
     theme_mode?: string;
+    primary_color_hex?: string;
+    accent_color_hex?: string;
     logo_url?: string;
     home_image_url?: string;
     splash_image_url?: string;
@@ -925,26 +927,57 @@ export const AppBrandingTab: React.FC<{
 
           <div className="grid gap-3 sm:grid-cols-3">
             {[
-              { label: 'Primary Color', value: primaryColor, set: setPrimaryColor },
-              { label: 'Secondary Color', value: secondaryColor, set: setSecondaryColor },
-              { label: 'Accent Color', value: accentColor, set: setAccentColor },
-              { label: 'Background Color', value: backgroundColor, set: setBackgroundColor },
-              { label: 'Surface / Card Color', value: surfaceColor, set: setSurfaceColor },
-              { label: 'Text Color', value: textColor, set: setTextColor },
+              {
+                label: 'Primary Color (primary_color_hex)',
+                aria: 'Primary Color',
+                value: primaryColor,
+                set: setPrimaryColor,
+              },
+              {
+                label: 'Secondary Color (secondary_color_hex)',
+                aria: 'Secondary Color',
+                value: secondaryColor,
+                set: setSecondaryColor,
+              },
+              {
+                label: 'Accent Color (accent_color_hex)',
+                aria: 'Accent Color',
+                value: accentColor,
+                set: setAccentColor,
+              },
+              {
+                label: 'Background Color (background_color_hex)',
+                aria: 'Background Color',
+                value: backgroundColor,
+                set: setBackgroundColor,
+              },
+              {
+                label: 'Surface / Card (surface_color_hex)',
+                aria: 'Surface / Card Color',
+                value: surfaceColor,
+                set: setSurfaceColor,
+              },
+              {
+                label: 'Text Color (text_color_hex)',
+                aria: 'Text Color',
+                value: textColor,
+                set: setTextColor,
+              },
             ].map((c) => (
-              <div key={c.label}>
+              <div key={c.aria}>
                 <label className="block font-medium text-slate-700 dark:text-slate-300">
                   {c.label}
                 </label>
                 <div className="mt-1 flex items-center gap-2">
                   <input
                     type="color"
-                    aria-label={c.label}
+                    aria-label={c.aria}
                     value={c.value}
                     onChange={(e) => c.set(e.target.value)}
                     className="h-9 w-10 shrink-0 cursor-pointer rounded border border-slate-200 bg-transparent p-0.5 dark:border-slate-700"
                   />
                   <input
+                    aria-label={`${c.aria} Hex`}
                     value={c.value}
                     onChange={(e) => c.set(e.target.value)}
                     className="h-9 w-full rounded-lg border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
@@ -1344,10 +1377,42 @@ export const AppBrandingTab: React.FC<{
                   Mode: {sdkCheck.payload.theme_mode} · Rev {sdkCheck.payload.revision ?? 1}
                 </span>
               </div>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="inline-block h-3 w-3 rounded border border-slate-300"
+                    style={{
+                      backgroundColor:
+                        sdkCheck.payload.primary_color_hex ||
+                        sdkCheck.payload.colors?.primary_color_hex ||
+                        primaryColor,
+                    }}
+                  />
+                  primary_color_hex:{' '}
+                  {sdkCheck.payload.primary_color_hex ||
+                    sdkCheck.payload.colors?.primary_color_hex ||
+                    '-'}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="inline-block h-3 w-3 rounded border border-slate-300"
+                    style={{
+                      backgroundColor:
+                        sdkCheck.payload.accent_color_hex ||
+                        sdkCheck.payload.colors?.accent_color_hex ||
+                        accentColor,
+                    }}
+                  />
+                  accent_color_hex:{' '}
+                  {sdkCheck.payload.accent_color_hex ||
+                    sdkCheck.payload.colors?.accent_color_hex ||
+                    '-'}
+                </span>
+              </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                 <span>
                   /remote-config HTTP {sdkCheck.remoteConfigStatus} (
-                  {sdkCheck.remoteConfigMatches ? 'Synced in sync' : 'Mismatch'})
+                  {sdkCheck.remoteConfigMatches ? 'In sync' : 'Mismatch'})
                 </span>
                 <button
                   type="button"

@@ -418,12 +418,51 @@ export function sanitizeBrandingInput(
   );
 
   const rawThemeMode = pick(body.themeMode, body.theme_mode);
-  const rawPrimary = pick(body.primaryColor, body.primary_color, colors.primary);
-  const rawSecondary = pick(body.secondaryColor, body.secondary_color, colors.secondary);
-  const rawAccent = pick(body.accentColor, body.accent_color, colors.accent);
-  const rawBackground = pick(body.backgroundColor, body.background_color, colors.background);
-  const rawSurface = pick(body.surfaceColor, body.surface_color, colors.surface);
-  const rawText = pick(body.textColor, body.text_color, colors.text);
+  const rawPrimary = pick(
+    body.primaryColor,
+    body.primary_color,
+    body.primaryColorHex,
+    body.primary_color_hex,
+    colors.primary,
+    colors.primary_color_hex
+  );
+  const rawSecondary = pick(
+    body.secondaryColor,
+    body.secondary_color,
+    body.secondaryColorHex,
+    body.secondary_color_hex,
+    colors.secondary,
+    colors.secondary_color_hex
+  );
+  const rawAccent = pick(
+    body.accentColor,
+    body.accent_color,
+    body.accentColorHex,
+    body.accent_color_hex,
+    colors.accent,
+    colors.accent_color_hex
+  );
+  const rawBackground = pick(
+    body.backgroundColor,
+    body.background_color,
+    body.backgroundColorHex,
+    body.background_color_hex,
+    colors.background
+  );
+  const rawSurface = pick(
+    body.surfaceColor,
+    body.surface_color,
+    body.surfaceColorHex,
+    body.surface_color_hex,
+    colors.surface
+  );
+  const rawText = pick(
+    body.textColor,
+    body.text_color,
+    body.textColorHex,
+    body.text_color_hex,
+    colors.text
+  );
 
   const rawSupportEmail = pick(body.supportEmail, body.support_email, links.supportEmail, links.support_email);
   const rawSupportPhone = pick(body.supportPhone, body.support_phone, links.supportPhone, links.support_phone);
@@ -597,10 +636,19 @@ export function formatBrandingForSdk(app: BrandingAppRecordLike, origin?: string
     splash_image_path: splashPath,
     splash_image_file_id: stored.splashImageFileId,
     theme_mode: stored.themeMode,
+    primary_color_hex: stored.primaryColor,
+    secondary_color_hex: stored.secondaryColor,
+    accent_color_hex: stored.accentColor,
+    background_color_hex: stored.backgroundColor,
+    surface_color_hex: stored.surfaceColor,
+    text_color_hex: stored.textColor,
     colors: {
       primary: stored.primaryColor,
+      primary_color_hex: stored.primaryColor,
       secondary: stored.secondaryColor,
+      secondary_color_hex: stored.secondaryColor,
       accent: stored.accentColor,
+      accent_color_hex: stored.accentColor,
       background: stored.backgroundColor,
       surface: stored.surfaceColor,
       text: stored.textColor,

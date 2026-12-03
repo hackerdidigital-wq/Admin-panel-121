@@ -19,8 +19,11 @@ import {
   normalizeCurrency,
   normalizeItemType,
   normalizeProductStatus,
+  parseOfferDurationHours,
+  parseOfferExpiresAtMs,
   parseProductStock,
   resolveAbsoluteMediaUrl,
+  resolveOfferMetadataPatch,
   resolveProductPricingInput,
   sanitizeGalleryUrls,
   sanitizeProductImageUrl,
@@ -473,7 +476,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
     const category = sanitizeText(body.category || 'general', 80) || 'general';
     const description =
       typeof body.description === 'string' ? body.description.trim().slice(0, 8000) : '';
-    const offerLabel = sanitizeText(body.offerLabel ?? body.offer_label, 60);
+    const offerLabel = sanitizeText(body.offerLabel ?? body.offer_label ?? body.badge, 60);
     const isFeatured = Boolean(body.isFeatured ?? body.is_featured);
     const sortOrderRaw = Number(body.sortOrder ?? body.sort_order ?? 0);
     const sortOrder = Number.isFinite(sortOrderRaw) ? Math.floor(sortOrderRaw) : 0;
@@ -508,6 +511,13 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
 
     const pkg = app.packageName || app.packageOrDomain || '';
     const now = new Date();
+    const nowMs = now.getTime();
+    const finalMetadata = resolveOfferMetadataPatch({
+      body,
+      baseMetadata: metaCheck.value,
+      nextStatus: status,
+      nowMs,
+    });
 
     const createdRows = await ctx.db
       .insert(appProducts)
@@ -531,7 +541,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         galleryUrls,
         isFeatured,
         sortOrder,
-        metadata: metaCheck.value,
+        metadata: finalMetadata,
         publishedAt: status === 'published' ? now : null,
         deletedAt: null,
         createdBy: ctx.adminUser!.id,
@@ -542,7 +552,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
 
     const created = createdRows[0];
     const origin = new URL(ctx.request.url).origin;
-    const sdkPayload = formatProductForSdk(asProductRowLike(created), origin, pkg);
+    const sdkPayload = formatProductForSdk(asProductRowLike(created), origin, pkg, nowMs);
 
     await writeAuditLog(ctx.db, {
       actorId: ctx.adminUser!.id,
@@ -571,7 +581,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
 
     return jsonResponse(
       {
-        product: formatProductForAdmin(asProductRowLike(created), origin, pkg),
+        product: formatProductForAdmin(asProductRowLike(created), origin, pkg, nowMs),
       },
       201
     );
@@ -717,11 +727,23 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
 
     const pkg = app.packageName || app.packageOrDomain || existing.packageName;
     const now = new Date();
+    const nowMs = now.getTime();
     const nextPublishedAt =
       nextStatus === 'published'
         ? existing.publishedAt ?? now
         : existing.publishedAt;
     const nextDeletedAt = nextStatus === 'deleted' ? existing.deletedAt ?? now : null;
+    const existingMetaObj =
+      existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+        ? (existing.metadata as Record<string, unknown>)
+        : {};
+    const finalMetadata = resolveOfferMetadataPatch({
+      body,
+      baseMetadata: metaCheck.value,
+      existingMetadata: existingMetaObj,
+      nextStatus,
+      nowMs,
+    });
 
     const updatedRows = await ctx.db
       .update(appProducts)
@@ -745,8 +767,8 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         priceCents: pricing.priceCents,
         offerPriceCents: pricing.offerPriceCents,
         offerLabel:
-          body.offerLabel !== undefined || body.offer_label !== undefined
-            ? sanitizeText(body.offerLabel ?? body.offer_label, 60)
+          body.offerLabel !== undefined || body.offer_label !== undefined || body.badge !== undefined
+            ? sanitizeText(body.offerLabel ?? body.offer_label ?? body.badge, 60)
             : existing.offerLabel,
         currency:
           body.currency !== undefined
@@ -769,7 +791,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
           body.sortOrder !== undefined || body.sort_order !== undefined
             ? Math.floor(Number(body.sortOrder ?? body.sort_order) || 0)
             : existing.sortOrder,
-        metadata: metaCheck.value,
+        metadata: finalMetadata,
         publishedAt: nextPublishedAt,
         deletedAt: nextDeletedAt,
         updatedAt: now,
@@ -779,7 +801,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
 
     const updated = updatedRows[0];
     const origin = new URL(ctx.request.url).origin;
-    const sdkPayload = formatProductForSdk(asProductRowLike(updated), origin, pkg);
+    const sdkPayload = formatProductForSdk(asProductRowLike(updated), origin, pkg, nowMs);
 
     await writeAuditLog(ctx.db, {
       actorId: ctx.adminUser!.id,
@@ -809,7 +831,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
     await emitProductSyncEvents(ctx, app, eventName, sdkPayload);
 
     return jsonResponse({
-      product: formatProductForAdmin(asProductRowLike(updated), origin, pkg),
+      product: formatProductForAdmin(asProductRowLike(updated), origin, pkg, nowMs),
     });
   });
 
@@ -839,13 +861,40 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         .where(and(eq(files.id, existing.imageFileId), eq(files.appId, appId)));
     }
 
+    const body = await readJsonBody<Record<string, unknown>>(ctx.request);
     const now = new Date();
+    const nowMs = now.getTime();
     const pkg = app.packageName || app.packageOrDomain || existing.packageName;
+    const existingMetaObj =
+      existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+        ? (existing.metadata as Record<string, unknown>)
+        : {};
+    const existingDur = parseOfferDurationHours(
+      body.duration_hours ?? body.durationHours ?? existingMetaObj.duration_hours ?? existingMetaObj.durationHours
+    );
+    const existingExpMs = parseOfferExpiresAtMs(
+      existingMetaObj.expires_at_ms ??
+        existingMetaObj.expiresAtMs ??
+        existingMetaObj.expires_at ??
+        existingMetaObj.expiresAt
+    );
+    const shouldRefreshTimer =
+      Boolean(body.reset_offer_timer ?? body.resetOfferTimer ?? body.start_offer_now ?? body.startOfferNow) ||
+      (existingDur !== null && (existingExpMs === null || existingExpMs <= nowMs));
+    const finalMetadata = resolveOfferMetadataPatch({
+      body: shouldRefreshTimer ? { ...body, reset_offer_timer: true } : body,
+      baseMetadata: existingMetaObj,
+      existingMetadata: existingMetaObj,
+      nextStatus: 'published',
+      nowMs,
+    });
+
     const updatedRows = await ctx.db
       .update(appProducts)
       .set({
         packageName: pkg,
         status: 'published',
+        metadata: finalMetadata,
         publishedAt: existing.publishedAt ?? now,
         deletedAt: null,
         updatedAt: now,
@@ -855,7 +904,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
 
     const updated = updatedRows[0];
     const origin = new URL(ctx.request.url).origin;
-    const sdkPayload = formatProductForSdk(asProductRowLike(updated), origin, pkg);
+    const sdkPayload = formatProductForSdk(asProductRowLike(updated), origin, pkg, nowMs);
 
     await writeAuditLog(ctx.db, {
       actorId: ctx.adminUser!.id,
@@ -872,7 +921,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
     await emitProductSyncEvents(ctx, app, 'product.published', sdkPayload);
 
     return jsonResponse({
-      product: formatProductForAdmin(asProductRowLike(updated), origin, pkg),
+      product: formatProductForAdmin(asProductRowLike(updated), origin, pkg, nowMs),
     });
   });
 
@@ -1053,9 +1102,10 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
     });
 
     const origin = new URL(ctx.request.url).origin;
+    const nowMs = Date.now();
     const formatted = filtered
       .slice(0, limit)
-      .map((r) => formatProductForSdk(asProductRowLike(r), origin, packageName));
+      .map((r) => formatProductForSdk(asProductRowLike(r), origin, packageName, nowMs));
 
     return jsonResponse({
       ok: true,
@@ -1104,12 +1154,13 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
     }
 
     const origin = new URL(ctx.request.url).origin;
+    const nowMs = Date.now();
     return jsonResponse({
       ok: true,
       appId: app.id,
       app_uid: app.appUid,
       package_name: packageName,
-      product: formatProductForSdk(asProductRowLike(row), origin, packageName),
+      product: formatProductForSdk(asProductRowLike(row), origin, packageName, nowMs),
       synced_at: new Date().toISOString(),
     });
   });
@@ -1160,8 +1211,20 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         .limit(1),
     ]);
 
-    const products = productRows.map((r) => formatProductForSdk(asProductRowLike(r), origin, packageName));
-    const offers = products.filter((p) => p.item_type === 'offer' || p.is_on_sale);
+    const products = productRows.map((r) =>
+      formatProductForSdk(asProductRowLike(r), origin, packageName, nowMs)
+    );
+    const offers = products.filter(
+      (p) =>
+        p.item_type === 'offer' ||
+        p.is_on_sale ||
+        (p.duration_hours !== null && p.duration_hours > 0)
+    );
+    const featuredOffer =
+      offers.find((o) => o.is_active && o.is_featured) ??
+      offers.find((o) => o.is_active) ??
+      null;
+    const featured_offer_id = featuredOffer ? featuredOffer.id : null;
     const packages = products.filter((p) => p.item_type === 'package');
     const categoriesList = Array.from(new Set(products.map((p) => p.category).filter(Boolean))).sort();
 
@@ -1183,6 +1246,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       },
       count: products.length,
       categories: categoriesList,
+      featured_offer_id,
       products,
       offers,
       packages,

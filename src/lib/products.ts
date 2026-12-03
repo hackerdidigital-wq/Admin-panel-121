@@ -313,10 +313,151 @@ function toIsoNullable(v: Date | number | null | undefined): string | null {
   return new Date(v).toISOString();
 }
 
+export function parseOfferDurationHours(raw: unknown): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.min(8760, Math.round(num * 100) / 100);
+}
+
+export function parseBonusMoves(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.min(100_000, Math.floor(num));
+}
+
+export function parseScoreSurge(raw: unknown): number | boolean {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') {
+    const clean = raw.trim().toLowerCase();
+    if (!clean) return 0;
+    if (clean === 'true' || clean === 'yes' || clean === 'on') return true;
+    if (clean === 'false' || clean === 'no' || clean === 'off') return false;
+    const n = Number(clean);
+    if (Number.isFinite(n) && n >= 0) return Math.min(100_000, Math.round(n * 100) / 100);
+    return 0;
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.min(100_000, Math.round(raw * 100) / 100);
+  }
+  return 0;
+}
+
+export function parseOfferExpiresAtMs(raw: unknown): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw < 1_000_000_000_000 ? Math.round(raw * 1000) : Math.round(raw);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num > 0) {
+      return num < 1_000_000_000_000 ? Math.round(num * 1000) : Math.round(num);
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.round(parsed);
+    }
+  }
+  return null;
+}
+
+export function resolveOfferMetadataPatch(params: {
+  body: Record<string, unknown>;
+  baseMetadata: Record<string, unknown>;
+  existingMetadata?: Record<string, unknown>;
+  nextStatus: ProductStatus;
+  nowMs?: number;
+}): Record<string, unknown> {
+  const { body, baseMetadata, existingMetadata = {}, nextStatus, nowMs = Date.now() } = params;
+  const out: Record<string, unknown> = { ...baseMetadata };
+
+  const rawCta = body.cta_label ?? body.ctaLabel;
+  if (rawCta !== undefined) {
+    const cleanCta = sanitizeText(rawCta, 60);
+    if (cleanCta) out.cta_label = cleanCta;
+    else delete out.cta_label;
+  }
+
+  const rawBonusMoves = body.bonus_moves ?? body.bonusMoves;
+  if (rawBonusMoves !== undefined) {
+    out.bonus_moves = parseBonusMoves(rawBonusMoves);
+  }
+
+  const rawScoreSurge = body.score_surge ?? body.scoreSurge;
+  if (rawScoreSurge !== undefined) {
+    out.score_surge = parseScoreSurge(rawScoreSurge);
+  }
+
+  const prevDuration = parseOfferDurationHours(
+    existingMetadata.duration_hours ?? existingMetadata.durationHours
+  );
+  const rawDuration = body.duration_hours ?? body.durationHours;
+  const nextDuration =
+    rawDuration !== undefined
+      ? parseOfferDurationHours(rawDuration)
+      : parseOfferDurationHours(out.duration_hours ?? out.durationHours);
+
+  if (rawDuration !== undefined) {
+    if (nextDuration !== null) {
+      out.duration_hours = nextDuration;
+    } else {
+      delete out.duration_hours;
+    }
+  }
+
+  const resetTimer = Boolean(
+    body.reset_offer_timer ?? body.resetOfferTimer ?? body.start_offer_now ?? body.startOfferNow
+  );
+  const hasExplicitExpires =
+    body.expires_at_ms !== undefined ||
+    body.expiresAtMs !== undefined ||
+    body.expires_at !== undefined ||
+    body.expiresAt !== undefined;
+
+  if (hasExplicitExpires) {
+    const rawExp = body.expires_at_ms ?? body.expiresAtMs ?? body.expires_at ?? body.expiresAt;
+    if (rawExp === null || rawExp === '') {
+      if (resetTimer && nextDuration !== null) {
+        const expMs = nowMs + Math.round(nextDuration * 3_600_000);
+        out.expires_at_ms = expMs;
+        out.expires_at = new Date(expMs).toISOString();
+      } else {
+        delete out.expires_at_ms;
+        delete out.expires_at;
+      }
+    } else {
+      const parsedExp = parseOfferExpiresAtMs(rawExp);
+      if (parsedExp !== null) {
+        out.expires_at_ms = parsedExp;
+        out.expires_at = new Date(parsedExp).toISOString();
+      }
+    }
+  } else if (resetTimer && nextDuration !== null) {
+    const expMs = nowMs + Math.round(nextDuration * 3_600_000);
+    out.expires_at_ms = expMs;
+    out.expires_at = new Date(expMs).toISOString();
+  } else if (nextDuration !== null && nextStatus === 'published') {
+    const existingExpMs = parseOfferExpiresAtMs(
+      out.expires_at_ms ?? out.expiresAtMs ?? out.expires_at ?? out.expiresAt
+    );
+    const durationChanged = rawDuration !== undefined && nextDuration !== prevDuration;
+    if (existingExpMs === null || durationChanged) {
+      const expMs = nowMs + Math.round(nextDuration * 3_600_000);
+      out.expires_at_ms = expMs;
+      out.expires_at = new Date(expMs).toISOString();
+    }
+  }
+
+  return out;
+}
+
 export function formatProductForSdk(
   row: ProductRowLike,
   origin: string,
-  fallbackPackageName = ''
+  fallbackPackageName = '',
+  nowMs = Date.now()
 ) {
   const effectiveCents =
     row.offerPriceCents !== null && row.offerPriceCents < row.priceCents
@@ -327,6 +468,26 @@ export function formatProductForSdk(
     row.imageUrl || (row.imageFileId ? `/api/v1/sdk/media/${row.imageFileId}` : '');
   const resolvedImageUrl = resolveAbsoluteMediaUrl(rawImagePath, origin);
   const resolvedGallery = (row.galleryUrls || []).map((u) => resolveAbsoluteMediaUrl(u, origin));
+  const meta =
+    row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+      ? row.metadata
+      : {};
+  const badge =
+    row.offerLabel ||
+    sanitizeText(meta.badge, 60) ||
+    (discountPercent > 0 ? `${discountPercent}% OFF` : '');
+  const ctaLabel = sanitizeText(meta.cta_label ?? meta.ctaLabel, 60);
+  const bonusMoves = parseBonusMoves(meta.bonus_moves ?? meta.bonusMoves);
+  const scoreSurge = parseScoreSurge(meta.score_surge ?? meta.scoreSurge);
+  const durationHours = parseOfferDurationHours(meta.duration_hours ?? meta.durationHours);
+  const expiresAtMs = parseOfferExpiresAtMs(
+    meta.expires_at_ms ?? meta.expiresAtMs ?? meta.expires_at ?? meta.expiresAt
+  );
+  const expiresAtIso = expiresAtMs !== null ? new Date(expiresAtMs).toISOString() : null;
+  const isActive =
+    row.status === 'published' &&
+    (row.deletedAt === null || row.deletedAt === undefined) &&
+    (expiresAtMs === null || expiresAtMs > nowMs);
 
   return {
     id: row.id,
@@ -335,8 +496,17 @@ export function formatProductForSdk(
     app_id: row.appId,
     package_name: row.packageName || fallbackPackageName,
     item_type: row.itemType,
+    title: row.name,
     name: row.name,
     description: row.description,
+    badge,
+    cta_label: ctaLabel,
+    bonus_moves: bonusMoves,
+    score_surge: scoreSurge,
+    duration_hours: durationHours,
+    expires_at: expiresAtIso,
+    expires_at_ms: expiresAtMs,
+    is_active: isActive,
     category: row.category,
     price: centsToAmount(row.priceCents),
     price_cents: row.priceCents,
@@ -346,7 +516,7 @@ export function formatProductForSdk(
     effective_price_cents: effectiveCents,
     discount_percent: discountPercent,
     is_on_sale: discountPercent > 0,
-    offer_label: row.offerLabel || (discountPercent > 0 ? `${discountPercent}% OFF` : ''),
+    offer_label: badge,
     currency: row.currency,
     stock: row.stock,
     in_stock: row.stock === null || row.stock > 0,
@@ -357,7 +527,7 @@ export function formatProductForSdk(
     image_path: rawImagePath,
     image_file_id: row.imageFileId,
     gallery_urls: resolvedGallery,
-    metadata: row.metadata || {},
+    metadata: meta,
     published_at: toIsoNullable(row.publishedAt),
     created_at: new Date(row.createdAt).toISOString(),
     updated_at: new Date(row.updatedAt).toISOString(),
@@ -367,9 +537,10 @@ export function formatProductForSdk(
 export function formatProductForAdmin(
   row: ProductRowLike,
   origin: string,
-  fallbackPackageName = ''
+  fallbackPackageName = '',
+  nowMs = Date.now()
 ) {
-  const sdkShape = formatProductForSdk(row, origin, fallbackPackageName);
+  const sdkShape = formatProductForSdk(row, origin, fallbackPackageName, nowMs);
   return {
     ...sdkShape,
     appId: row.appId,
@@ -384,6 +555,13 @@ export function formatProductForAdmin(
     discountPercent: sdkShape.discount_percent,
     isOnSale: sdkShape.is_on_sale,
     offerLabel: row.offerLabel || '',
+    ctaLabel: sdkShape.cta_label,
+    bonusMoves: sdkShape.bonus_moves,
+    scoreSurge: sdkShape.score_surge,
+    durationHours: sdkShape.duration_hours,
+    expiresAt: sdkShape.expires_at,
+    expiresAtMs: sdkShape.expires_at_ms,
+    isActive: sdkShape.is_active,
     inStock: sdkShape.in_stock,
     isFeatured: Boolean(row.isFeatured),
     sortOrder: row.sortOrder,
