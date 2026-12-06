@@ -13,7 +13,6 @@ import {
 import { ensureSystemSeeded } from '../../db/seed.ts';
 import { formatBrandingForSdk } from '../../lib/appBranding.ts';
 import { extractAnnouncementMetaMap } from '../../lib/packageSync.ts';
-import { extractAnnouncementMetaMap } from '../../lib/packageSync.ts';
 import {
   buildSdkMediaPath,
   formatProductForAdmin,
