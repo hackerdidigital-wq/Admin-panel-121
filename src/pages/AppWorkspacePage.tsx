@@ -195,17 +195,24 @@ interface WorkspaceResponse {
     eventType: string;
     eventName: string;
     severity: string;
+    payload?: Record<string, unknown>;
     createdAt: string;
   }>;
   announcements?: Array<{
     id: number;
+    record_uid?: string;
     appId: number;
     package_name: string;
     title: string;
     body: string;
     active: 0 | 1;
     priority: number;
+    badge?: string;
+    ctaText?: string;
+    actionType?: string;
+    actionTarget?: string;
     action_url: string;
+    isPinned?: boolean;
     expires_at: string | null;
     created_at: string;
     updated_at: string;
@@ -220,12 +227,23 @@ interface WorkspaceResponse {
     maintenance: boolean;
     kill_switch: boolean;
     maintenance_message: string;
+    maintenance_details?: {
+      enabled: boolean;
+      title: string;
+      message: string;
+      retry_after_seconds: number;
+    };
     require_sdk_key: boolean;
     version_gate: {
       current_version: string;
       version_code?: number;
+      latest_version_code?: number;
       min_supported_version: string;
+      min_supported_version_code?: number;
       force_update: boolean;
+      updateTitle?: string;
+      updateMessage?: string;
+      storeUrl?: string;
     };
     banner: {
       enabled: boolean;
@@ -238,6 +256,7 @@ interface WorkspaceResponse {
     ads: {
       enabled: boolean;
       ads_enabled: boolean;
+      use_test_ads?: boolean;
       banner_ads_enabled: boolean;
       interstitial_ads_enabled: boolean;
       rewarded_ads_enabled: boolean;
@@ -246,12 +265,39 @@ interface WorkspaceResponse {
       interstitial_ad_unit_id: string;
       rewarded_ad_unit_id: string;
       periodic_ad_interval_seconds: number;
+      interstitial_interval?: number;
+      daily_bonus_enabled?: boolean;
       ad_on_three_stars_enabled: boolean;
       ad_on_level_unlock_enabled: boolean;
       show_banner_on_home: boolean;
       show_banner_on_map: boolean;
       show_banner_on_game: boolean;
     };
+    links?: {
+      play_store_url: string;
+      privacy_policy_url: string;
+      terms_url: string;
+      website_url: string;
+      support_url: string;
+      support_email: string;
+    };
+    share?: {
+      enabled: boolean;
+      title: string;
+      message: string;
+      share_url: string;
+      reward_coins: number;
+      reward_boosters: number;
+      cooldown_seconds: number;
+      max_rewards_per_day: number;
+    };
+    privacy_policy?: {
+      last_updated: string;
+      intro_text: string;
+      policy_url: string;
+      sections: Array<{ title: string; body: string }>;
+    };
+    feature_flags?: Record<string, boolean>;
     firebase?: {
       configured: boolean;
       project_id: string;
@@ -349,6 +395,11 @@ export const AppWorkspacePage: React.FC<{
   const [annBody, setAnnBody] = useState('');
   const [annPriority, setAnnPriority] = useState('10');
   const [annActionUrl, setAnnActionUrl] = useState('');
+  const [annBadge, setAnnBadge] = useState('');
+  const [annCtaText, setAnnCtaText] = useState('');
+  const [annActionType, setAnnActionType] = useState<'NONE' | 'PLAY' | 'LEVELS' | 'RULES' | 'URL'>('NONE');
+  const [annActionTarget, setAnnActionTarget] = useState('');
+  const [annIsPinned, setAnnIsPinned] = useState(false);
   const [annActive, setAnnActive] = useState(true);
   const [editingAnnId, setEditingAnnId] = useState<number | null>(null);
   const [savingAnn, setSavingAnn] = useState(false);
@@ -356,7 +407,14 @@ export const AppWorkspacePage: React.FC<{
   const [rcMaintenance, setRcMaintenance] = useState(false);
   const [rcKillSwitch, setRcKillSwitch] = useState(false);
   const [rcRequireKey, setRcRequireKey] = useState(false);
+  const [rcMaintTitle, setRcMaintTitle] = useState('Scheduled Maintenance');
+  const [rcRetryAfterSec, setRcRetryAfterSec] = useState('300');
+  const [rcMinSupportedCode, setRcMinSupportedCode] = useState('11');
+  const [rcUpdateTitle, setRcUpdateTitle] = useState('');
+  const [rcUpdateMessage, setRcUpdateMessage] = useState('');
+  const [rcStoreUrl, setRcStoreUrl] = useState('');
   const [rcAdsEnabled, setRcAdsEnabled] = useState(true);
+  const [rcUseTestAds, setRcUseTestAds] = useState(false);
   const [rcBannerAdsEnabled, setRcBannerAdsEnabled] = useState(true);
   const [rcInterstitialAdsEnabled, setRcInterstitialAdsEnabled] = useState(true);
   const [rcRewardedAdsEnabled, setRcRewardedAdsEnabled] = useState(true);
@@ -365,11 +423,43 @@ export const AppWorkspacePage: React.FC<{
   const [rcInterstitialAdUnitId, setRcInterstitialAdUnitId] = useState('');
   const [rcRewardedAdUnitId, setRcRewardedAdUnitId] = useState('');
   const [rcPeriodicAdIntervalSec, setRcPeriodicAdIntervalSec] = useState('180');
+  const [rcInterstitialInterval, setRcInterstitialInterval] = useState('2');
+  const [rcDailyBonusEnabled, setRcDailyBonusEnabled] = useState(true);
   const [rcAdOnThreeStarsEnabled, setRcAdOnThreeStarsEnabled] = useState(true);
   const [rcAdOnLevelUnlockEnabled, setRcAdOnLevelUnlockEnabled] = useState(true);
   const [rcShowBannerOnHome, setRcShowBannerOnHome] = useState(true);
   const [rcShowBannerOnMap, setRcShowBannerOnMap] = useState(true);
   const [rcShowBannerOnGame, setRcShowBannerOnGame] = useState(true);
+  // Game feature flags
+  const [rcShareRewardEnabled, setRcShareRewardEnabled] = useState(true);
+  const [rcHintsEnabled, setRcHintsEnabled] = useState(true);
+  const [rcShuffleEnabled, setRcShuffleEnabled] = useState(true);
+  const [rcLiveBannersEnabled, setRcLiveBannersEnabled] = useState(true);
+  const [rcOnlinePromptEnabled, setRcOnlinePromptEnabled] = useState(true);
+  const [rcStreakMultiplierEnabled, setRcStreakMultiplierEnabled] = useState(true);
+  const [rcEarlyFinishAllowed, setRcEarlyFinishAllowed] = useState(true);
+  // Links
+  const [rcLinkPlayStore, setRcLinkPlayStore] = useState('');
+  const [rcLinkPrivacy, setRcLinkPrivacy] = useState('');
+  const [rcLinkTerms, setRcLinkTerms] = useState('');
+  const [rcLinkWebsite, setRcLinkWebsite] = useState('');
+  const [rcLinkSupport, setRcLinkSupport] = useState('');
+  const [rcLinkSupportEmail, setRcLinkSupportEmail] = useState('');
+  // Share & Rewards
+  const [rcShareEnabled, setRcShareEnabled] = useState(true);
+  const [rcShareTitle, setRcShareTitle] = useState('');
+  const [rcShareMessage, setRcShareMessage] = useState('');
+  const [rcShareUrl, setRcShareUrl] = useState('');
+  const [rcShareRewardCoins, setRcShareRewardCoins] = useState('50');
+  const [rcShareRewardBoosters, setRcShareRewardBoosters] = useState('1');
+  const [rcShareCooldownSec, setRcShareCooldownSec] = useState('86400');
+  const [rcShareMaxPerDay, setRcShareMaxPerDay] = useState('3');
+  // Privacy Policy Editor
+  const [rcPrivacyLastUpdated, setRcPrivacyLastUpdated] = useState('');
+  const [rcPrivacyIntro, setRcPrivacyIntro] = useState('');
+  const [rcPrivacyPolicyUrl, setRcPrivacyPolicyUrl] = useState('');
+  const [rcPrivacySections, setRcPrivacySections] = useState<Array<{ title: string; body: string }>>([]);
+
   const [rcFirebaseProjectId, setRcFirebaseProjectId] = useState('');
   const [rcFirebaseAppId, setRcFirebaseAppId] = useState('');
   const [rcFirebaseProjectNumber, setRcFirebaseProjectNumber] = useState('');
@@ -473,6 +563,17 @@ export const AppWorkspacePage: React.FC<{
         setRcMaintenance(Boolean(data.remoteConfig.maintenance));
         setRcKillSwitch(Boolean(data.remoteConfig.kill_switch));
         setRcRequireKey(Boolean(data.remoteConfig.require_sdk_key));
+        setRcMaintTitle(data.remoteConfig.maintenance_details?.title || 'Scheduled Maintenance');
+        setRcRetryAfterSec(String(data.remoteConfig.maintenance_details?.retry_after_seconds ?? 300));
+        setRcMinSupportedCode(
+          String(
+            data.remoteConfig.version_gate?.min_supported_version_code ??
+              Math.min(Number(data.remoteConfig.version_gate?.version_code ?? 11), 11)
+          )
+        );
+        setRcUpdateTitle(data.remoteConfig.version_gate?.updateTitle || '');
+        setRcUpdateMessage(data.remoteConfig.version_gate?.updateMessage || '');
+        setRcStoreUrl(data.remoteConfig.version_gate?.storeUrl || '');
         const rcAds = data.remoteConfig.ads;
         setRcAdsEnabled(
           rcAds?.ads_enabled !== undefined
@@ -481,6 +582,7 @@ export const AppWorkspacePage: React.FC<{
               ? Boolean(rcAds.enabled)
               : Boolean(data.app.adsEnabled)
         );
+        setRcUseTestAds(Boolean(rcAds?.use_test_ads));
         setRcBannerAdsEnabled(
           rcAds?.banner_ads_enabled !== undefined ? Boolean(rcAds.banner_ads_enabled) : true
         );
@@ -497,6 +599,10 @@ export const AppWorkspacePage: React.FC<{
         setRcInterstitialAdUnitId(rcAds?.interstitial_ad_unit_id || '');
         setRcRewardedAdUnitId(rcAds?.rewarded_ad_unit_id || '');
         setRcPeriodicAdIntervalSec(String(rcAds?.periodic_ad_interval_seconds ?? 180));
+        setRcInterstitialInterval(String(rcAds?.interstitial_interval ?? 2));
+        setRcDailyBonusEnabled(
+          rcAds?.daily_bonus_enabled !== undefined ? Boolean(rcAds.daily_bonus_enabled) : true
+        );
         setRcAdOnThreeStarsEnabled(
           rcAds?.ad_on_three_stars_enabled !== undefined
             ? Boolean(rcAds.ad_on_three_stars_enabled)
@@ -516,6 +622,36 @@ export const AppWorkspacePage: React.FC<{
         setRcShowBannerOnGame(
           rcAds?.show_banner_on_game !== undefined ? Boolean(rcAds.show_banner_on_game) : true
         );
+        const ff = data.remoteConfig.feature_flags || {};
+        setRcShareRewardEnabled(ff.share_reward_enabled !== undefined ? Boolean(ff.share_reward_enabled) : true);
+        setRcHintsEnabled(ff.hints_enabled !== undefined ? Boolean(ff.hints_enabled) : true);
+        setRcShuffleEnabled(ff.shuffle_enabled !== undefined ? Boolean(ff.shuffle_enabled) : true);
+        setRcLiveBannersEnabled(ff.live_banners_enabled !== undefined ? Boolean(ff.live_banners_enabled) : true);
+        setRcOnlinePromptEnabled(ff.online_prompt_enabled !== undefined ? Boolean(ff.online_prompt_enabled) : true);
+        setRcStreakMultiplierEnabled(ff.streak_multiplier_enabled !== undefined ? Boolean(ff.streak_multiplier_enabled) : true);
+        setRcEarlyFinishAllowed(ff.early_finish_allowed !== undefined ? Boolean(ff.early_finish_allowed) : true);
+        const lnk = data.remoteConfig.links;
+        setRcLinkPlayStore(lnk?.play_store_url || '');
+        setRcLinkPrivacy(lnk?.privacy_policy_url || '');
+        setRcLinkTerms(lnk?.terms_url || '');
+        setRcLinkWebsite(lnk?.website_url || '');
+        setRcLinkSupport(lnk?.support_url || '');
+        setRcLinkSupportEmail(lnk?.support_email || '');
+        const shr = data.remoteConfig.share;
+        setRcShareEnabled(shr?.enabled !== undefined ? Boolean(shr.enabled) : true);
+        setRcShareTitle(shr?.title || '');
+        setRcShareMessage(shr?.message || '');
+        setRcShareUrl(shr?.share_url || '');
+        setRcShareRewardCoins(String(shr?.reward_coins ?? 50));
+        setRcShareRewardBoosters(String(shr?.reward_boosters ?? 1));
+        setRcShareCooldownSec(String(shr?.cooldown_seconds ?? 86400));
+        setRcShareMaxPerDay(String(shr?.max_rewards_per_day ?? 3));
+        const pp = data.remoteConfig.privacy_policy;
+        setRcPrivacyLastUpdated(pp?.last_updated || '');
+        setRcPrivacyIntro(pp?.intro_text || '');
+        setRcPrivacyPolicyUrl(pp?.policy_url || '');
+        setRcPrivacySections(Array.isArray(pp?.sections) ? pp.sections : []);
+
         setRcFirebaseProjectId(
           data.remoteConfig.firebase?.project_id || data.app.firebaseProjectId || ''
         );
@@ -534,9 +670,18 @@ export const AppWorkspacePage: React.FC<{
         setRcBannerMessage(data.remoteConfig.banner?.message || '');
         setRcBannerCtaLabel(data.remoteConfig.banner?.cta_label || '');
         setRcBannerCtaUrl(data.remoteConfig.banner?.cta_url || '');
+        const dedicatedGameFlagKeys = new Set([
+          'share_reward_enabled',
+          'hints_enabled',
+          'shuffle_enabled',
+          'live_banners_enabled',
+          'online_prompt_enabled',
+          'streak_multiplier_enabled',
+          'early_finish_allowed',
+        ]);
         setRcFlagRows(
           Object.entries(data.remoteConfig.flags || {})
-            .filter(([key]) => !DEDICATED_AD_CONTROL_KEY_SET.has(key))
+            .filter(([key]) => !DEDICATED_AD_CONTROL_KEY_SET.has(key) && !dedicatedGameFlagKeys.has(key))
             .map(([key, val]) => ({
               key,
               value: String(val),
@@ -750,6 +895,11 @@ export const AppWorkspacePage: React.FC<{
         body: annBody.trim(),
         priority: Number(annPriority) || 0,
         action_url: annActionUrl.trim(),
+        badge: annBadge.trim(),
+        ctaText: annCtaText.trim(),
+        actionType: annActionType,
+        actionTarget: annActionTarget.trim() || (annActionType === 'URL' ? annActionUrl.trim() : ''),
+        isPinned: annIsPinned,
         active: annActive ? 1 : 0,
       };
       if (editingAnnId !== null) {
@@ -769,6 +919,11 @@ export const AppWorkspacePage: React.FC<{
       setAnnBody('');
       setAnnPriority('10');
       setAnnActionUrl('');
+      setAnnBadge('');
+      setAnnCtaText('');
+      setAnnActionType('NONE');
+      setAnnActionTarget('');
+      setAnnIsPinned(false);
       setAnnActive(true);
       setEditingAnnId(null);
       await loadWorkspace();
@@ -842,6 +997,10 @@ export const AppWorkspacePage: React.FC<{
         120,
         Math.min(300, Math.round(Number(rcPeriodicAdIntervalSec) || 180))
       );
+      const parsedInterstitialInterval = Math.max(
+        1,
+        Math.min(10, Math.round(Number(rcInterstitialInterval) || 2))
+      );
 
       await apiRequest(`/apps/${app.id}/remote-config`, {
         method: 'PUT',
@@ -849,7 +1008,20 @@ export const AppWorkspacePage: React.FC<{
           maintenance: rcMaintenance,
           kill_switch: rcKillSwitch,
           require_sdk_key: rcRequireKey,
+          maintenance_details: {
+            enabled: rcMaintenance,
+            title: rcMaintTitle.trim() || 'Scheduled Maintenance',
+            message: rcMaintenanceMsg.trim(),
+            retry_after_seconds: Math.max(10, Math.round(Number(rcRetryAfterSec) || 300)),
+          },
+          version_gate: {
+            min_supported_version_code: Math.max(1, Math.round(Number(rcMinSupportedCode) || 11)),
+            updateTitle: rcUpdateTitle.trim(),
+            updateMessage: rcUpdateMessage.trim(),
+            storeUrl: rcStoreUrl.trim(),
+          },
           ads_enabled: rcAdsEnabled,
+          use_test_ads: rcUseTestAds,
           banner_ads_enabled: rcBannerAdsEnabled,
           interstitial_ads_enabled: rcInterstitialAdsEnabled,
           rewarded_ads_enabled: rcRewardedAdsEnabled,
@@ -858,11 +1030,48 @@ export const AppWorkspacePage: React.FC<{
           interstitial_ad_unit_id: rcInterstitialAdUnitId.trim(),
           rewarded_ad_unit_id: rcRewardedAdUnitId.trim(),
           periodic_ad_interval_seconds: parsedInterval,
+          interstitial_interval: parsedInterstitialInterval,
+          daily_bonus_enabled: rcDailyBonusEnabled,
           ad_on_three_stars_enabled: rcAdOnThreeStarsEnabled,
           ad_on_level_unlock_enabled: rcAdOnLevelUnlockEnabled,
           show_banner_on_home: rcShowBannerOnHome,
           show_banner_on_map: rcShowBannerOnMap,
           show_banner_on_game: rcShowBannerOnGame,
+          feature_flags: {
+            share_reward_enabled: rcShareRewardEnabled,
+            hints_enabled: rcHintsEnabled,
+            shuffle_enabled: rcShuffleEnabled,
+            live_banners_enabled: rcLiveBannersEnabled,
+            online_prompt_enabled: rcOnlinePromptEnabled,
+            streak_multiplier_enabled: rcStreakMultiplierEnabled,
+            early_finish_allowed: rcEarlyFinishAllowed,
+          },
+          links: {
+            play_store_url: rcLinkPlayStore.trim(),
+            privacy_policy_url: rcLinkPrivacy.trim(),
+            terms_url: rcLinkTerms.trim(),
+            website_url: rcLinkWebsite.trim(),
+            support_url: rcLinkSupport.trim(),
+            support_email: rcLinkSupportEmail.trim(),
+          },
+          share: {
+            enabled: rcShareEnabled,
+            title: rcShareTitle.trim(),
+            message: rcShareMessage.trim(),
+            share_url: rcShareUrl.trim(),
+            reward_coins: Math.max(0, Math.round(Number(rcShareRewardCoins) || 0)),
+            reward_boosters: Math.max(0, Math.round(Number(rcShareRewardBoosters) || 0)),
+            cooldown_seconds: Math.max(0, Math.round(Number(rcShareCooldownSec) || 86400)),
+            max_rewards_per_day: Math.max(0, Math.round(Number(rcShareMaxPerDay) || 3)),
+          },
+          privacy_policy: {
+            last_updated: rcPrivacyLastUpdated.trim(),
+            intro_text: rcPrivacyIntro.trim(),
+            policy_url: rcPrivacyPolicyUrl.trim() || rcLinkPrivacy.trim(),
+            sections: rcPrivacySections
+              .map((s) => ({ title: s.title.trim(), body: s.body.trim() }))
+              .filter((s) => s.title || s.body),
+          },
           firebase_project_id: rcFirebaseProjectId.trim(),
           firebase_app_id: rcFirebaseAppId.trim(),
           firebase_project_number: rcFirebaseProjectNumber.trim(),
@@ -1160,7 +1369,17 @@ export const AppWorkspacePage: React.FC<{
   };
 
   const handleRunSdkVerifier = async (
-    endpoint: 'config' | 'data' | 'announcements' | 'remote-config' | 'branding' | 'products' | 'store'
+    endpoint:
+      | 'config'
+      | 'data'
+      | 'announcements'
+      | 'app_announcements'
+      | 'remote-config'
+      | 'privacy-policy'
+      | 'bootstrap'
+      | 'branding'
+      | 'products'
+      | 'store'
   ) => {
     const keyToUse = testSdkKey.trim();
     if ((endpoint === 'config' || endpoint === 'data') && !keyToUse) {
@@ -1175,15 +1394,21 @@ export const AppWorkspacePage: React.FC<{
         ? `/api/v1/sdk/config?package_name=${encodedPkg}`
         : endpoint === 'announcements'
           ? `/api/v1/sdk/announcements?package_name=${encodedPkg}&active=1`
-          : endpoint === 'remote-config'
-            ? `/api/v1/sdk/remote-config?package_name=${encodedPkg}`
-            : endpoint === 'branding'
-              ? `/api/v1/sdk/branding?package_name=${encodedPkg}`
-              : endpoint === 'products'
-                ? `/api/v1/sdk/products?package_name=${encodedPkg}`
-                : endpoint === 'store'
-                  ? `/api/v1/sdk/store?package_name=${encodedPkg}`
-                  : `/api/v1/sdk/data/${activeCollectionSlug || collections[0]?.slug || 'leaderboard'}`;
+          : endpoint === 'app_announcements'
+            ? `/api/v1/sdk/data/app_announcements?package_name=${encodedPkg}`
+            : endpoint === 'remote-config'
+              ? `/api/v1/sdk/remote-config?package_name=${encodedPkg}`
+              : endpoint === 'privacy-policy'
+                ? `/api/v1/sdk/privacy-policy?package_name=${encodedPkg}`
+                : endpoint === 'bootstrap'
+                  ? `/api/v1/sdk/bootstrap?package_name=${encodedPkg}`
+                  : endpoint === 'branding'
+                    ? `/api/v1/sdk/branding?package_name=${encodedPkg}`
+                    : endpoint === 'products'
+                      ? `/api/v1/sdk/products?package_name=${encodedPkg}`
+                      : endpoint === 'store'
+                        ? `/api/v1/sdk/store?package_name=${encodedPkg}`
+                        : `/api/v1/sdk/data/${activeCollectionSlug || collections[0]?.slug || 'leaderboard'}`;
     try {
       const reqHeaders: Record<string, string> = {
         'X-Package-Name': canonicalPackageName,
@@ -1229,7 +1454,7 @@ export const AppWorkspacePage: React.FC<{
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       {/* Workspace Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 space-y-1">
@@ -1327,8 +1552,8 @@ export const AppWorkspacePage: React.FC<{
         </div>
       )}
 
-      {/* Single-Row Workspace Tab Navigation */}
-      <div className="flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900">
+      {/* Workspace Tab Navigation */}
+      <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900">
         {tabItems.map((item) => (
           <button
             key={item.id}
@@ -1484,7 +1709,7 @@ export const AppWorkspacePage: React.FC<{
               </div>
               <div className="grid gap-3 sm:grid-cols-3 text-xs">
                 <div>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 whitespace-nowrap">
                     <label className="block font-medium">Version Name</label>
                     <button
                       type="button"
@@ -1503,9 +1728,9 @@ export const AppWorkspacePage: React.FC<{
                         setEditVersion(nextVer);
                         setEditVersionCode(String(nextCode));
                       }}
-                      className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                      className="text-[11px] font-medium whitespace-nowrap text-blue-600 hover:underline dark:text-blue-400"
                     >
-                      +1 Bump Version
+                      +1 Bump
                     </button>
                   </div>
                   <input
@@ -1663,15 +1888,39 @@ export const AppWorkspacePage: React.FC<{
                 {recentEvents.length === 0 ? (
                   <p className="mt-1 text-xs text-slate-500">No SDK events ingested yet.</p>
                 ) : (
-                  <div className="mt-1 max-h-28 space-y-1 overflow-y-auto font-mono text-[11px] text-slate-500">
-                    {recentEvents.slice(0, 6).map((ev) => (
-                      <div key={ev.id} className="flex justify-between">
-                        <span>
-                          [{ev.severity}] {ev.eventName}
-                        </span>
-                        <span className="tabular-nums">{new Date(ev.createdAt).toLocaleTimeString()}</span>
-                      </div>
-                    ))}
+                  <div className="mt-1 max-h-36 space-y-1.5 overflow-y-auto font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                    {recentEvents.slice(0, 8).map((ev) => {
+                      const p = (ev.payload || {}) as Record<string, unknown>;
+                      const detailParts = [
+                        p.screen ? `screen=${String(p.screen)}` : '',
+                        p.coins !== undefined ? `coins=${String(p.coins)}` : '',
+                        p.boosters !== undefined ? `boosters=${String(p.boosters)}` : '',
+                        p.source ? `source=${String(p.source)}` : '',
+                        p.reason ? `reason=${String(p.reason)}` : '',
+                        p.message ? String(p.message).slice(0, 60) : '',
+                      ].filter(Boolean);
+                      return (
+                        <div key={ev.id} className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span
+                              className={
+                                ev.severity === 'error' || ev.severity === 'critical'
+                                  ? 'font-semibold text-red-600 dark:text-red-400'
+                                  : ''
+                              }
+                            >
+                              [{ev.severity}] {ev.eventName}
+                            </span>
+                            {detailParts.length > 0 && (
+                              <span className="ml-1.5 text-[10px] text-slate-400">
+                                ({detailParts.join(' · ')})
+                              </span>
+                            )}
+                          </div>
+                          <span className="shrink-0 tabular-nums">{new Date(ev.createdAt).toLocaleTimeString()}</span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1691,7 +1940,8 @@ export const AppWorkspacePage: React.FC<{
                   Two-Way Package Sync Endpoints ({canonicalPackageName})
                 </h2>
                 <p className="text-slate-500">
-                  CORS-enabled endpoints keyed by <code className="font-mono">package_name</code> for instant Android &amp; multi-app control.
+                  CORS-enabled endpoints keyed by <code className="font-mono">package_name</code> with{' '}
+                  <code className="font-mono">Cache-Control: no-store</code>.
                 </p>
               </div>
               <button
@@ -1704,7 +1954,7 @@ export const AppWorkspacePage: React.FC<{
                 {sendingTestHeartbeat ? 'Sending...' : 'Send Test Heartbeat'}
               </button>
             </div>
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {[
                 {
                   id: 'ep-hb',
@@ -1712,14 +1962,24 @@ export const AppWorkspacePage: React.FC<{
                   value: `${window.location.origin}/api/v1/sdk/heartbeat`,
                 },
                 {
+                  id: 'ep-rc',
+                  label: 'GET Remote Config, Links, Share & Ads',
+                  value: `${window.location.origin}/api/v1/sdk/remote-config?package_name=${encodeURIComponent(canonicalPackageName)}`,
+                },
+                {
+                  id: 'ep-boot',
+                  label: 'GET Combined SDK Bootstrap',
+                  value: `${window.location.origin}/api/v1/sdk/bootstrap?package_name=${encodeURIComponent(canonicalPackageName)}`,
+                },
+                {
                   id: 'ep-ann',
                   label: 'GET Announcements (active=1)',
                   value: `${window.location.origin}/api/v1/sdk/announcements?package_name=${encodeURIComponent(canonicalPackageName)}&active=1`,
                 },
                 {
-                  id: 'ep-rc',
-                  label: 'GET Remote Config, Ads & Flags',
-                  value: `${window.location.origin}/api/v1/sdk/remote-config?package_name=${encodeURIComponent(canonicalPackageName)}`,
+                  id: 'ep-pp',
+                  label: 'GET Dynamic Privacy Policy',
+                  value: `${window.location.origin}/api/v1/sdk/privacy-policy?package_name=${encodeURIComponent(canonicalPackageName)}`,
                 },
                 {
                   id: 'ep-store',
@@ -1828,20 +2088,73 @@ export const AppWorkspacePage: React.FC<{
                       className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
                     />
                   </div>
+                  <div className="grid gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label htmlFor="ann-badge" className="block font-medium">
+                        Badge (optional)
+                      </label>
+                      <input
+                        id="ann-badge"
+                        value={annBadge}
+                        onChange={(e) => setAnnBadge(e.target.value)}
+                        placeholder="NEW / EVENT"
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="ann-cta-text" className="block font-medium">
+                        CTA Text (optional)
+                      </label>
+                      <input
+                        id="ann-cta-text"
+                        value={annCtaText}
+                        onChange={(e) => setAnnCtaText(e.target.value)}
+                        placeholder="Play Now"
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="ann-action-type" className="block font-medium">
+                        Action Type
+                      </label>
+                      <select
+                        id="ann-action-type"
+                        value={annActionType}
+                        onChange={(e) => setAnnActionType(e.target.value as typeof annActionType)}
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono dark:border-slate-700 dark:bg-slate-900"
+                      >
+                        <option value="NONE">NONE</option>
+                        <option value="PLAY">PLAY</option>
+                        <option value="LEVELS">LEVELS</option>
+                        <option value="RULES">RULES</option>
+                        <option value="URL">URL</option>
+                      </select>
+                    </div>
+                  </div>
                   <div className="grid gap-2.5 sm:grid-cols-2">
                     <div>
                       <label htmlFor="ann-url" className="block font-medium">
-                        Action URL (optional)
+                        Action URL / Target (https:// or route)
                       </label>
                       <input
                         id="ann-url"
-                        value={annActionUrl}
-                        onChange={(e) => setAnnActionUrl(e.target.value)}
+                        value={annActionType === 'URL' ? annActionUrl : annActionTarget || annActionUrl}
+                        onChange={(e) => {
+                          if (annActionType === 'URL') {
+                            setAnnActionUrl(e.target.value);
+                            setAnnActionTarget(e.target.value);
+                          } else {
+                            setAnnActionTarget(e.target.value);
+                            if (e.target.value.startsWith('https://')) {
+                              setAnnActionUrl(e.target.value);
+                            }
+                          }
+                        }}
                         placeholder="https://play.google.com/..."
                         className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-900"
                       />
                     </div>
-                    <div className="flex items-end pb-2">
+                    <div className="flex flex-wrap items-end gap-4 pb-2">
                       <label className="inline-flex items-center gap-2 font-medium">
                         <input
                           type="checkbox"
@@ -1849,6 +2162,14 @@ export const AppWorkspacePage: React.FC<{
                           onChange={(e) => setAnnActive(e.target.checked)}
                         />
                         <span>Active (active = 1)</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={annIsPinned}
+                          onChange={(e) => setAnnIsPinned(e.target.checked)}
+                        />
+                        <span>Pin Banner</span>
                       </label>
                     </div>
                   </div>
@@ -1887,12 +2208,16 @@ export const AppWorkspacePage: React.FC<{
                               }`}
                             >
                               active={ann.active} · P{ann.priority}
+                              {ann.isPinned ? ' · PINNED' : ''}
+                              {ann.badge ? ` · ${ann.badge}` : ''}
                             </span>
                           </div>
                           <p className="mt-0.5 text-slate-600 dark:text-slate-300">{ann.body}</p>
-                          {ann.action_url && (
+                          {(ann.action_url || ann.actionTarget || ann.ctaText) && (
                             <p className="mt-0.5 truncate font-mono text-[11px] text-blue-600 dark:text-blue-400">
-                              {ann.action_url}
+                              {[ann.actionType, ann.ctaText, ann.actionTarget || ann.action_url]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </p>
                           )}
                         </div>
@@ -1918,6 +2243,13 @@ export const AppWorkspacePage: React.FC<{
                                 setAnnBody(ann.body);
                                 setAnnPriority(String(ann.priority));
                                 setAnnActionUrl(ann.action_url || '');
+                                setAnnBadge(ann.badge || '');
+                                setAnnCtaText(ann.ctaText || '');
+                                setAnnActionType(
+                                  (ann.actionType as typeof annActionType) || 'NONE'
+                                );
+                                setAnnActionTarget(ann.actionTarget || ann.action_url || '');
+                                setAnnIsPinned(Boolean(ann.isPinned));
                                 setAnnActive(ann.active === 1);
                               }}
                               className="rounded border border-slate-200 p-1 text-slate-500 hover:text-blue-600 dark:border-slate-700"
@@ -1987,6 +2319,34 @@ export const AppWorkspacePage: React.FC<{
                 </label>
               </div>
 
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="rc-maint-title" className="block font-medium">
+                    Maintenance Dialog Title
+                  </label>
+                  <input
+                    id="rc-maint-title"
+                    value={rcMaintTitle}
+                    onChange={(e) => setRcMaintTitle(e.target.value)}
+                    placeholder="Scheduled Maintenance"
+                    className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2.5 dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="rc-retry-after" className="block font-medium">
+                    Retry After Seconds
+                  </label>
+                  <input
+                    id="rc-retry-after"
+                    type="number"
+                    min={10}
+                    value={rcRetryAfterSec}
+                    onChange={(e) => setRcRetryAfterSec(e.target.value)}
+                    className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label htmlFor="rc-maint-msg" className="block font-medium">
                   Maintenance / Kill-Switch Message
@@ -1998,6 +2358,56 @@ export const AppWorkspacePage: React.FC<{
                   placeholder="Scheduled maintenance is in progress."
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 dark:border-slate-700 dark:bg-slate-950"
                 />
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">
+                  Version Gate &amp; Play Store Update Prompt
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="rc-min-ver-code" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      min_supported_version_code (max {app.versionCode ?? 11})
+                    </label>
+                    <input
+                      id="rc-min-ver-code"
+                      type="number"
+                      min={1}
+                      max={app.versionCode ?? 11}
+                      value={rcMinSupportedCode}
+                      onChange={(e) => setRcMinSupportedCode(e.target.value)}
+                      className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="rc-update-title" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      Update Dialog Title
+                    </label>
+                    <input
+                      id="rc-update-title"
+                      value={rcUpdateTitle}
+                      onChange={(e) => setRcUpdateTitle(e.target.value)}
+                      placeholder="Update Available"
+                      className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2.5 dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={rcUpdateMessage}
+                    onChange={(e) => setRcUpdateMessage(e.target.value)}
+                    placeholder="Update message shown in app"
+                    aria-label="Version Gate Update Message"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={rcStoreUrl}
+                    onChange={(e) => setRcStoreUrl(e.target.value)}
+                    placeholder="Store URL override (https://...)"
+                    aria-label="Version Gate Store URL"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
               </div>
 
               <div className="space-y-2.5 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
@@ -2087,6 +2497,22 @@ export const AppWorkspacePage: React.FC<{
                     />
                     <span>rewarded_ads_enabled</span>
                   </label>
+                  <label className="inline-flex items-center gap-2 font-medium font-mono text-amber-700 dark:text-amber-400">
+                    <input
+                      type="checkbox"
+                      checked={rcUseTestAds}
+                      onChange={(e) => setRcUseTestAds(e.target.checked)}
+                    />
+                    <span>use_test_ads</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 font-medium font-mono">
+                    <input
+                      type="checkbox"
+                      checked={rcDailyBonusEnabled}
+                      onChange={(e) => setRcDailyBonusEnabled(e.target.checked)}
+                    />
+                    <span>daily_bonus_enabled</span>
+                  </label>
                 </div>
 
                 <div>
@@ -2149,11 +2575,11 @@ export const AppWorkspacePage: React.FC<{
                 </div>
 
                 <div className="space-y-2.5">
-                  <div>
-                    <label htmlFor="rc-periodic-sec" className="block font-medium text-slate-700 dark:text-slate-300">
-                      Periodic Ad Interval (<code className="font-mono">periodic_ad_interval_seconds</code>)
-                    </label>
-                    <div className="mt-1 flex flex-wrap items-center gap-2.5">
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="rc-periodic-sec" className="block font-medium text-slate-700 dark:text-slate-300">
+                        Periodic Ad Interval (<code className="font-mono">120-300s</code>)
+                      </label>
                       <input
                         id="rc-periodic-sec"
                         type="number"
@@ -2166,11 +2592,26 @@ export const AppWorkspacePage: React.FC<{
                           const n = Math.max(120, Math.min(300, Math.round(Number(rcPeriodicAdIntervalSec) || 180)));
                           setRcPeriodicAdIntervalSec(String(n));
                         }}
-                        className="h-8 w-32 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                        className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
                       />
-                      <span className="text-[11px] text-slate-500">
-                        Allowed: 120–300 seconds (default 180s)
-                      </span>
+                    </div>
+                    <div>
+                      <label htmlFor="rc-interstitial-interval" className="block font-medium text-slate-700 dark:text-slate-300">
+                        Interstitial Level Interval (<code className="font-mono">1-10</code>)
+                      </label>
+                      <input
+                        id="rc-interstitial-interval"
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={rcInterstitialInterval}
+                        onChange={(e) => setRcInterstitialInterval(e.target.value)}
+                        onBlur={() => {
+                          const n = Math.max(1, Math.min(10, Math.round(Number(rcInterstitialInterval) || 2)));
+                          setRcInterstitialInterval(String(n));
+                        }}
+                        className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                      />
                     </div>
                   </div>
                   <div className="space-y-1.5">
@@ -2260,6 +2701,268 @@ export const AppWorkspacePage: React.FC<{
                     className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
+              </div>
+
+              {/* Game Feature Flags */}
+              <div className="space-y-2 rounded-lg border border-slate-200 p-3.5 dark:border-slate-800">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">
+                  Game Feature Flags (<code className="font-mono">feature_flags.*</code>)
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {[
+                    { key: 'share_reward_enabled', val: rcShareRewardEnabled, set: setRcShareRewardEnabled },
+                    { key: 'hints_enabled', val: rcHintsEnabled, set: setRcHintsEnabled },
+                    { key: 'shuffle_enabled', val: rcShuffleEnabled, set: setRcShuffleEnabled },
+                    { key: 'live_banners_enabled', val: rcLiveBannersEnabled, set: setRcLiveBannersEnabled },
+                    { key: 'online_prompt_enabled', val: rcOnlinePromptEnabled, set: setRcOnlinePromptEnabled },
+                    { key: 'streak_multiplier_enabled', val: rcStreakMultiplierEnabled, set: setRcStreakMultiplierEnabled },
+                    { key: 'early_finish_allowed', val: rcEarlyFinishAllowed, set: setRcEarlyFinishAllowed },
+                  ].map((item) => (
+                    <label key={item.key} className="inline-flex items-center gap-2 font-mono text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={item.val}
+                        onChange={(e) => item.set(e.target.checked)}
+                      />
+                      <span>{item.key}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* App Links & Support */}
+              <div className="space-y-2.5 rounded-lg border border-slate-200 p-3.5 dark:border-slate-800">
+                <div>
+                  <p className="font-semibold text-slate-900 dark:text-slate-100">
+                    App Links &amp; Support URLs (<code className="font-mono">links.*</code>)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    External URLs must use strict <code className="font-mono">https://</code>.
+                  </p>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={rcLinkPlayStore}
+                    onChange={(e) => setRcLinkPlayStore(e.target.value)}
+                    placeholder="play_store_url (https://play.google.com/...)"
+                    aria-label="Play Store URL"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={rcLinkPrivacy}
+                    onChange={(e) => setRcLinkPrivacy(e.target.value)}
+                    placeholder="privacy_policy_url (https://...)"
+                    aria-label="Links Privacy Policy URL"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={rcLinkTerms}
+                    onChange={(e) => setRcLinkTerms(e.target.value)}
+                    placeholder="terms_url (https://...)"
+                    aria-label="Terms URL"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={rcLinkWebsite}
+                    onChange={(e) => setRcLinkWebsite(e.target.value)}
+                    placeholder="website_url (https://...)"
+                    aria-label="Website URL"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={rcLinkSupport}
+                    onChange={(e) => setRcLinkSupport(e.target.value)}
+                    placeholder="support_url (https://...)"
+                    aria-label="Support URL"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={rcLinkSupportEmail}
+                    onChange={(e) => setRcLinkSupportEmail(e.target.value)}
+                    placeholder="support_email (support@domain.com)"
+                    aria-label="Support Email"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+
+              {/* Share & Reward Settings */}
+              <div className="space-y-2.5 rounded-lg border border-slate-200 p-3.5 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-slate-900 dark:text-slate-100">
+                    Share &amp; Reward Config (<code className="font-mono">share.*</code>)
+                  </p>
+                  <label className="inline-flex items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={rcShareEnabled}
+                      onChange={(e) => setRcShareEnabled(e.target.checked)}
+                    />
+                    <span>Enable Share</span>
+                  </label>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={rcShareTitle}
+                    onChange={(e) => setRcShareTitle(e.target.value)}
+                    placeholder="Share dialog title"
+                    aria-label="Share Title"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={rcShareUrl}
+                    onChange={(e) => setRcShareUrl(e.target.value)}
+                    placeholder="share_url (https://...)"
+                    aria-label="Share URL"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <input
+                  value={rcShareMessage}
+                  onChange={(e) => setRcShareMessage(e.target.value)}
+                  placeholder="Share message copy sent to WhatsApp / Android Sharesheet"
+                  aria-label="Share Message"
+                  className="h-8 w-full rounded-md border border-slate-200 px-2.5 dark:border-slate-700 dark:bg-slate-950"
+                />
+                <div className="grid gap-2 sm:grid-cols-4">
+                  <div>
+                    <label htmlFor="rc-share-coins" className="block text-[10px] font-mono text-slate-500">
+                      reward_coins
+                    </label>
+                    <input
+                      id="rc-share-coins"
+                      type="number"
+                      min={0}
+                      value={rcShareRewardCoins}
+                      onChange={(e) => setRcShareRewardCoins(e.target.value)}
+                      className="mt-0.5 h-8 w-full rounded-md border border-slate-200 px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="rc-share-boosters" className="block text-[10px] font-mono text-slate-500">
+                      reward_boosters
+                    </label>
+                    <input
+                      id="rc-share-boosters"
+                      type="number"
+                      min={0}
+                      value={rcShareRewardBoosters}
+                      onChange={(e) => setRcShareRewardBoosters(e.target.value)}
+                      className="mt-0.5 h-8 w-full rounded-md border border-slate-200 px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="rc-share-cooldown" className="block text-[10px] font-mono text-slate-500">
+                      cooldown_seconds
+                    </label>
+                    <input
+                      id="rc-share-cooldown"
+                      type="number"
+                      min={0}
+                      value={rcShareCooldownSec}
+                      onChange={(e) => setRcShareCooldownSec(e.target.value)}
+                      className="mt-0.5 h-8 w-full rounded-md border border-slate-200 px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="rc-share-maxday" className="block text-[10px] font-mono text-slate-500">
+                      max_rewards_per_day
+                    </label>
+                    <input
+                      id="rc-share-maxday"
+                      type="number"
+                      min={0}
+                      value={rcShareMaxPerDay}
+                      onChange={(e) => setRcShareMaxPerDay(e.target.value)}
+                      className="mt-0.5 h-8 w-full rounded-md border border-slate-200 px-2 font-mono dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Privacy Policy Editor */}
+              <div className="space-y-2.5 rounded-lg border border-slate-200 p-3.5 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-slate-900 dark:text-slate-100">
+                    In-App Privacy Policy (<code className="font-mono">/api/v1/sdk/privacy-policy</code>)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRcPrivacySections((prev) => [...prev, { title: '', body: '' }])
+                    }
+                    className="inline-flex h-7 items-center gap-1 rounded border border-slate-200 px-2 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Add Section
+                  </button>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={rcPrivacyLastUpdated}
+                    onChange={(e) => setRcPrivacyLastUpdated(e.target.value)}
+                    placeholder="last_updated (e.g. 2026-12-01)"
+                    aria-label="Privacy Policy Last Updated"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={rcPrivacyPolicyUrl}
+                    onChange={(e) => setRcPrivacyPolicyUrl(e.target.value)}
+                    placeholder="policy_url (https://...)"
+                    aria-label="Privacy Policy Public URL"
+                    className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  value={rcPrivacyIntro}
+                  onChange={(e) => setRcPrivacyIntro(e.target.value)}
+                  placeholder="Intro text shown at top of Privacy Policy dialog..."
+                  aria-label="Privacy Policy Intro Text"
+                  className="w-full rounded-md border border-slate-200 p-2 dark:border-slate-700 dark:bg-slate-950"
+                />
+                {rcPrivacySections.map((sec, idx) => (
+                  <div
+                    key={`pp-sec-${idx}`}
+                    className="space-y-1.5 rounded border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50"
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={sec.title}
+                        onChange={(e) =>
+                          setRcPrivacySections((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, title: e.target.value } : item))
+                          )
+                        }
+                        placeholder={`Section ${idx + 1} Title`}
+                        aria-label={`Privacy section title ${idx + 1}`}
+                        className="h-8 flex-1 rounded border border-slate-200 bg-white px-2.5 font-medium dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRcPrivacySections((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label={`Remove privacy section ${idx + 1}`}
+                        className="rounded border border-slate-200 bg-white p-1.5 text-slate-500 hover:text-red-600 dark:border-slate-700 dark:bg-slate-900"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={sec.body}
+                      onChange={(e) =>
+                        setRcPrivacySections((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, body: e.target.value } : item))
+                        )
+                      }
+                      placeholder="Section content..."
+                      aria-label={`Privacy section body ${idx + 1}`}
+                      className="w-full rounded border border-slate-200 bg-white p-2 dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                ))}
               </div>
 
               <div className="space-y-2">
@@ -3441,9 +4144,9 @@ export const AppWorkspacePage: React.FC<{
 
       {/* TAB 6: SDK, KEYS & LIVE VERIFIER */}
       {tab === 'sdk' && (
-        <div className="grid gap-6 lg:grid-cols-12">
-          <div className="space-y-4 lg:col-span-6">
-            <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="grid min-w-0 gap-6 lg:grid-cols-12">
+          <div className="min-w-0 space-y-4 lg:col-span-6">
+            <section className="min-w-0 space-y-3 overflow-hidden rounded-xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-sm font-semibold">App API Keys ({keys.length})</h2>
                 <KeyRound className="h-4 w-4 text-slate-400" />
@@ -3513,12 +4216,12 @@ export const AppWorkspacePage: React.FC<{
 
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {keys.map((k) => (
-                  <div key={k.id} className="flex items-center justify-between gap-2 py-2.5">
-                    <div>
+                  <div key={k.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                    <div className="min-w-0 flex-1">
                       <p className="font-medium text-slate-900 dark:text-slate-100">
                         {k.name} {!k.isActive && <span className="text-red-600">· Revoked</span>}
                       </p>
-                      <p className="font-mono text-[11px] text-slate-500">
+                      <p className="break-words font-mono text-[11px] text-slate-500">
                         {k.keyPrefix}... · {(k.scopes || []).join(', ')}
                       </p>
                     </div>
@@ -3559,8 +4262,8 @@ export const AppWorkspacePage: React.FC<{
             </section>
           </div>
 
-          <div className="space-y-4 lg:col-span-6">
-            <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="min-w-0 space-y-4 lg:col-span-6">
+            <section className="min-w-0 space-y-3 overflow-hidden rounded-xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-sm font-semibold">Live SDK Endpoint Verifier</h2>
                 <Terminal className="h-4 w-4 text-slate-400" />
@@ -3619,30 +4322,56 @@ export const AppWorkspacePage: React.FC<{
                 <button
                   type="button"
                   disabled={sdkRunning}
+                  onClick={() => void handleRunSdkVerifier('privacy-policy')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 font-medium hover:bg-slate-50 dark:border-slate-700"
+                >
+                  Test GET /sdk/privacy-policy
+                </button>
+                <button
+                  type="button"
+                  disabled={sdkRunning}
+                  onClick={() => void handleRunSdkVerifier('bootstrap')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 font-medium hover:bg-slate-50 dark:border-slate-700"
+                >
+                  Test GET /sdk/bootstrap
+                </button>
+                <button
+                  type="button"
+                  disabled={sdkRunning}
+                  onClick={() => void handleRunSdkVerifier('app_announcements')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 font-medium hover:bg-slate-50 dark:border-slate-700"
+                >
+                  Test GET /sdk/data/app_announcements
+                </button>
+                <button
+                  type="button"
+                  disabled={sdkRunning}
                   onClick={() => void handleRunSdkVerifier('config')}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 font-medium text-white hover:bg-slate-800 dark:bg-slate-800"
                 >
                   <Zap className="h-3.5 w-3.5" />
                   Test GET /sdk/config
                 </button>
-                <button
-                  type="button"
-                  disabled={sdkRunning}
-                  onClick={() => void handleRunSdkVerifier('data')}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 font-medium hover:bg-slate-50 dark:border-slate-700"
-                >
-                  Test GET /sdk/data/{activeCollectionSlug || collections[0]?.slug || 'leaderboard'}
-                </button>
+                {(activeCollectionSlug || collections[0]?.slug || 'leaderboard') !== 'app_announcements' && (
+                  <button
+                    type="button"
+                    disabled={sdkRunning}
+                    onClick={() => void handleRunSdkVerifier('data')}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 font-medium hover:bg-slate-50 dark:border-slate-700"
+                  >
+                    Test GET /sdk/data/{activeCollectionSlug || collections[0]?.slug || 'leaderboard'}
+                  </button>
+                )}
               </div>
               {sdkResult && (
-                <pre className="max-h-52 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-slate-950">
+                <pre className="max-h-52 max-w-full overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-slate-950">
                   {sdkResult}
                 </pre>
               )}
 
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                <div className="mb-2 flex items-center justify-between">
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
                     {(['website', 'android', 'unity', 'ios', 'curl'] as const).map((lang) => (
                       <button
                         key={lang}
@@ -3668,7 +4397,7 @@ export const AppWorkspacePage: React.FC<{
                     Copy Code
                   </button>
                 </div>
-                <pre className="max-h-60 overflow-auto rounded-lg bg-slate-50 p-3 font-mono text-[11px] dark:bg-slate-950">
+                <pre className="max-h-60 max-w-full overflow-auto rounded-lg bg-slate-50 p-3 font-mono text-[11px] dark:bg-slate-950">
                   {workspace.integrationSnippets[snippetLang]}
                 </pre>
               </div>

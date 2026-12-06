@@ -8,6 +8,7 @@ import {
   withAppBrandingSettings,
 } from '../../lib/appBranding.ts';
 import { buildSdkMediaPath } from '../../lib/products.ts';
+import { validateHttpsUrlInput } from '../../lib/packageSync.ts';
 import { writeAuditLog } from '../audit.ts';
 import { requireAppAccess } from '../auth.ts';
 import { errorResponse, jsonResponse, readJsonBody } from '../http.ts';
@@ -101,6 +102,39 @@ async function handleSaveAppBranding(ctx: WorkerContext): Promise<Response> {
       typeof body.branding === 'object' &&
       !Array.isArray(body.branding) &&
       ('appName' in body.branding || 'app_name' in body.branding));
+
+  const linksObj =
+    body.links && typeof body.links === 'object' && !Array.isArray(body.links)
+      ? (body.links as Record<string, unknown>)
+      : {};
+  const urlChecks: Array<[unknown, string]> = [
+    [body.websiteUrl ?? body.website_url ?? linksObj.websiteUrl ?? linksObj.website_url, 'Website URL'],
+    [
+      body.privacyPolicyUrl ??
+        body.privacy_policy_url ??
+        linksObj.privacyPolicyUrl ??
+        linksObj.privacy_policy_url,
+      'Privacy Policy URL',
+    ],
+    [body.termsUrl ?? body.terms_url ?? linksObj.termsUrl ?? linksObj.terms_url, 'Terms URL'],
+    [
+      body.playStoreUrl ??
+        body.play_store_url ??
+        linksObj.playStoreUrl ??
+        linksObj.play_store_url,
+      'Play Store URL',
+    ],
+    [
+      body.appStoreUrl ?? body.app_store_url ?? linksObj.appStoreUrl ?? linksObj.app_store_url,
+      'App Store URL',
+    ],
+  ];
+  for (const [val, label] of urlChecks) {
+    if (val !== undefined) {
+      const check = validateHttpsUrlInput(val, label);
+      if (check.error) return errorResponse(400, check.error);
+    }
+  }
 
   const existingBranding = extractAppBranding(app.settingsJson);
   const sanitized = sanitizeBrandingInput(body, existingBranding, { bumpRevision: true });
@@ -304,6 +338,7 @@ export function registerAppBrandingRoutes(router: WorkerRouter): void {
       ok: true,
       ...payload,
       branding: payload,
+      data: payload,
       synced_at: new Date().toISOString(),
     });
   });

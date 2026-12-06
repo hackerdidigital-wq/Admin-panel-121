@@ -808,6 +808,7 @@ test('24-Hour Timed Offers: featured_offer_id, bonus_moves, score_surge, cta_lab
         offer_label: '24H FLASH',
         cta_label: 'Claim 24h Boost',
         bonus_moves: 5,
+        bonus_mixers: 2,
         score_surge: 2,
         duration_hours: 24,
         status: 'published',
@@ -836,11 +837,15 @@ test('24-Hour Timed Offers: featured_offer_id, bonus_moves, score_surge, cta_lab
         badge: string;
         cta_label: string;
         bonus_moves: number | null;
+        bonus_moves_boosters: number | null;
+        bonus_mixers: number | null;
         score_surge: number | null;
+        bonus_score_surges: number | null;
         duration_hours: number | null;
         expires_at: string | null;
         expires_at_ms: number | null;
         is_active: boolean;
+        active: boolean;
       }>;
     };
     assert.equal(storeJson1.featured_offer_id, createdOffer.product.id);
@@ -851,11 +856,15 @@ test('24-Hour Timed Offers: featured_offer_id, bonus_moves, score_surge, cta_lab
     assert.equal(o1.badge, '24H FLASH');
     assert.equal(o1.cta_label, 'Claim 24h Boost');
     assert.equal(o1.bonus_moves, 5);
+    assert.equal(o1.bonus_moves_boosters, 5);
+    assert.equal(o1.bonus_mixers, 2);
     assert.equal(o1.score_surge, 2);
+    assert.equal(o1.bonus_score_surges, 2);
     assert.equal(o1.duration_hours, 24);
     assert.ok(o1.expires_at);
     assert.ok((o1.expires_at_ms ?? 0) > Date.now());
     assert.equal(o1.is_active, true);
+    assert.equal(o1.active, true);
 
     // 2. Simulate an expired offer -> is_active becomes false & featured_offer_id clears
     const expirePatch = await apiCall(
@@ -878,9 +887,10 @@ test('24-Hour Timed Offers: featured_offer_id, bonus_moves, score_surge, cta_lab
     );
     const storeJson2 = (await storeRes2.json()) as {
       featured_offer_id: number | null;
-      offers: Array<{ is_active: boolean }>;
+      offers: Array<{ is_active: boolean; active: boolean }>;
     };
     assert.equal(storeJson2.offers[0].is_active, false);
+    assert.equal(storeJson2.offers[0].active, false);
     assert.equal(storeJson2.featured_offer_id, null);
 
     // 3. Restart 24h timer via publish endpoint -> expires_at resets to future & is_active becomes true again

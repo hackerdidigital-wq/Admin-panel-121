@@ -70,6 +70,8 @@ export interface AppProductItem {
   ctaLabel?: string;
   bonus_moves?: number | null;
   bonusMoves?: number | null;
+  bonus_mixers?: number | null;
+  bonusMixers?: number | null;
   score_surge?: number | null;
   scoreSurge?: number | null;
   duration_hours?: number | null;
@@ -118,6 +120,7 @@ interface LiveSdkOfferOrProduct {
   badge?: string;
   cta_label?: string;
   bonus_moves?: number | null;
+  bonus_mixers?: number | null;
   score_surge?: number | null;
   duration_hours?: number | null;
   expires_at?: string | null;
@@ -199,6 +202,7 @@ export const AppProductsTab: React.FC<{
   const [description, setDescription] = useState('');
   const [ctaLabel, setCtaLabel] = useState('');
   const [bonusMoves, setBonusMoves] = useState('');
+  const [bonusMixers, setBonusMixers] = useState('');
   const [scoreSurge, setScoreSurge] = useState('');
   const [durationHours, setDurationHours] = useState('');
   const [expiresAtInput, setExpiresAtInput] = useState('');
@@ -268,6 +272,7 @@ export const AppProductsTab: React.FC<{
     setDescription('');
     setCtaLabel('');
     setBonusMoves('');
+    setBonusMixers('');
     setScoreSurge('');
     setDurationHours('');
     setExpiresAtInput('');
@@ -287,6 +292,7 @@ export const AppProductsTab: React.FC<{
     setOfferLabel((prev) => prev.trim() || '24H FLASH OFFER');
     setCtaLabel((prev) => prev.trim() || 'Claim 24h Boost');
     setBonusMoves((prev) => prev.trim() || '5');
+    setBonusMixers((prev) => prev.trim() || '1');
     setScoreSurge((prev) => prev.trim() || '2');
     setPrice((prev) => (prev.trim() === '' ? '0' : prev));
     setStatus('published');
@@ -323,6 +329,8 @@ export const AppProductsTab: React.FC<{
     setCtaLabel(item.cta_label || item.ctaLabel || '');
     const bm = item.bonus_moves ?? item.bonusMoves;
     setBonusMoves(bm !== null && bm !== undefined ? String(bm) : '');
+    const bmix = item.bonus_mixers ?? item.bonusMixers;
+    setBonusMixers(bmix !== null && bmix !== undefined ? String(bmix) : '');
     const ss = item.score_surge ?? item.scoreSurge;
     setScoreSurge(ss !== null && ss !== undefined ? String(ss) : '');
     const dh = item.duration_hours ?? item.durationHours;
@@ -417,6 +425,7 @@ export const AppProductsTab: React.FC<{
     setSavingProduct(true);
     try {
       const parsedBonusMoves = bonusMoves.trim() === '' ? null : Number(bonusMoves);
+      const parsedBonusMixers = bonusMixers.trim() === '' ? null : Number(bonusMixers);
       const parsedScoreSurge = scoreSurge.trim() === '' ? null : Number(scoreSurge);
       const parsedDurationHours = durationHours.trim() === '' ? null : Number(durationHours);
 
@@ -442,6 +451,7 @@ export const AppProductsTab: React.FC<{
         description: description.trim(),
         cta_label: ctaLabel.trim(),
         bonus_moves: parsedBonusMoves,
+        bonus_mixers: parsedBonusMixers,
         score_surge: parsedScoreSurge,
         duration_hours: parsedDurationHours,
         reset_offer_timer: resetOfferTimer,
@@ -942,7 +952,7 @@ export const AppProductsTab: React.FC<{
               </button>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div>
                 <label htmlFor="prod-cta-label" className="block font-medium text-slate-700 dark:text-slate-300">
                   CTA Button Label
@@ -966,6 +976,20 @@ export const AppProductsTab: React.FC<{
                   value={bonusMoves}
                   onChange={(e) => setBonusMoves(e.target.value)}
                   placeholder="5"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-bonus-mixers" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Candy Mixers (<code className="font-mono">bonus_mixers</code>)
+                </label>
+                <input
+                  id="prod-bonus-mixers"
+                  type="number"
+                  min="0"
+                  value={bonusMixers}
+                  onChange={(e) => setBonusMixers(e.target.value)}
+                  placeholder="1"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -1279,6 +1303,11 @@ export const AppProductsTab: React.FC<{
                             +{item.bonus_moves} Moves
                           </span>
                         ) : null}
+                        {item.bonus_mixers ? (
+                          <span className="font-mono text-indigo-700 dark:text-indigo-400">
+                            +{item.bonus_mixers} Mixers
+                          </span>
+                        ) : null}
                         {item.score_surge ? (
                           <span className="font-mono text-purple-700 dark:text-purple-400">
                             {item.score_surge}x Score Surge
@@ -1457,7 +1486,7 @@ export const AppProductsTab: React.FC<{
                         id: {offer.id} · badge: {offer.badge || '-'} · cta: {offer.cta_label || '-'}
                       </p>
                       <p className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                        +{offer.bonus_moves ?? 0} moves · {offer.score_surge ?? 1}x surge ·{' '}
+                        +{offer.bonus_moves ?? 0} moves · +{offer.bonus_mixers ?? 0} mixers · {offer.score_surge ?? 1}x surge ·{' '}
                         {offer.duration_hours ?? 24}h
                       </p>
                       {offer.expires_at && (

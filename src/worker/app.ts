@@ -64,7 +64,8 @@ export async function handleApiRequest(
   const url = new URL(request.url);
   const clientIp = getClientIp(request);
   const userAgent = request.headers.get('user-agent') || '';
-  const isSdkRequest = url.pathname.startsWith('/api/v1/sdk/');
+  const isSdkRequest =
+    url.pathname.startsWith('/api/v1/sdk/') || url.pathname.startsWith('/api/v1/errors/');
 
   // CORS preflight handling (SDK endpoints use API key auth without cookies)
   if (request.method.toUpperCase() === 'OPTIONS') {

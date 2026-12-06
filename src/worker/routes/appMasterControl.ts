@@ -30,6 +30,7 @@ import {
 } from '../../lib/appDiscovery.ts';
 import { toCsv } from '../../lib/csv.ts';
 import {
+  extractAnnouncementMetaMap,
   extractAppVersionCode,
   extractConnectionConfig,
   extractFirebaseMetadata,
@@ -47,7 +48,11 @@ import { errorResponse, jsonResponse, readJsonBody } from '../http.ts';
 import type { WorkerRouter } from '../router.ts';
 import type { WorkerContext } from '../types.ts';
 import { authenticateSdkRequest, dispatchWebhooksForEvent } from './multiAppAndSdk.ts';
-import { buildRemoteConfigPayload, formatAnnouncementRow } from './packageSync.ts';
+import {
+  buildRemoteConfigPayload,
+  formatAnnouncementRow,
+  resolveSdkAppForPackageRead,
+} from './packageSync.ts';
 
 function isSafePublicUrl(rawUrl: string): boolean {
   try {
@@ -513,7 +518,10 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
       webhooks: webhooksList,
       backups: backupsList,
       recentEvents: recentEventsList,
-      announcements: announcementsList.map((a) => formatAnnouncementRow(a, pkg)),
+      announcements: (() => {
+        const annMetaMap = extractAnnouncementMetaMap(app.settingsJson);
+        return announcementsList.map((a) => formatAnnouncementRow(a, pkg, annMetaMap));
+      })(),
       remoteConfig,
       heartbeats: heartbeatsList.map((hb) => {
         const dev = extractHeartbeatDeviceInfo(hb.payloadJson, hb.userAgent);
@@ -1011,11 +1019,60 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
 
   // ---- 6. PUBLIC APP SDK ISOLATED DATA & STORAGE ENDPOINTS (/api/v1/sdk/*) ----
   router.get('/api/v1/sdk/data/:slug', async (ctx: WorkerContext) => {
+    const slug = cleanCollectionSlug(ctx.params.slug || '');
+
+    if (slug === 'app_announcements') {
+      const hasApiKey = Boolean(
+        (ctx.request.headers.get('x-api-key') || '').trim() ||
+          (ctx.request.headers.get('authorization') || '').startsWith('Bearer ') ||
+          (ctx.request.headers.get('x-app-id') || ctx.url.searchParams.get('appId') || '').trim()
+      );
+      let app: typeof connectedApps.$inferSelect;
+      let canonicalPkg = '';
+      if (hasApiKey) {
+        const auth = await authenticateSdkRequest(ctx, 'data:read');
+        if (!auth.ok) return auth.response;
+        app = auth.app;
+        canonicalPkg = app.packageName || app.packageOrDomain || '';
+      } else {
+        const resolved = await resolveSdkAppForPackageRead(ctx);
+        if (!resolved.ok) return resolved.response;
+        app = resolved.app;
+        canonicalPkg = resolved.packageName;
+      }
+
+      const nowMs = Date.now();
+      const rows = await ctx.db
+        .select()
+        .from(appAnnouncements)
+        .where(and(eq(appAnnouncements.appId, app.id), eq(appAnnouncements.active, 1)))
+        .orderBy(desc(appAnnouncements.priority), desc(appAnnouncements.createdAt))
+        .limit(50);
+
+      const annMetaMap = extractAnnouncementMetaMap(app.settingsJson);
+      const items = rows
+        .filter((row) => !row.expiresAt || new Date(row.expiresAt).getTime() > nowMs)
+        .map((row) => formatAnnouncementRow(row, canonicalPkg, annMetaMap));
+
+      return jsonResponse({
+        ok: true,
+        appUid: app.appUid,
+        package_name: canonicalPkg,
+        count: items.length,
+        records: items.map((item) => ({
+          ...item,
+          recordUid: item.record_uid,
+          data: item,
+        })),
+        announcements: items,
+        synced_at: new Date().toISOString(),
+      });
+    }
+
     const auth = await authenticateSdkRequest(ctx, 'data:read');
     if (!auth.ok) return auth.response;
     const { app } = auth;
 
-    const slug = cleanCollectionSlug(ctx.params.slug || '');
     const colRows = await ctx.db
       .select()
       .from(appCollections)

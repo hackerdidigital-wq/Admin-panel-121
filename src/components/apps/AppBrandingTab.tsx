@@ -25,6 +25,9 @@ export interface AppBrandingPayload {
   app_name?: string;
   appName: string;
   tagline: string;
+  headline?: string;
+  subheadline?: string;
+  badgeText?: string;
   shortDescription: string;
   logoUrl: string;
   logoPath?: string;
@@ -115,6 +118,28 @@ const DARK_PRESET = {
   textColor: '#f8fafc',
 };
 
+function toColorPickerHex(raw: string, fallback: string): string {
+  const s = (raw || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+  if (/^#[0-9a-fA-F]{8}$/.test(s)) return `#${s.slice(3)}`;
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  }
+  return fallback;
+}
+
+function toCssColor(raw: string, fallback: string): string {
+  const s = (raw || '').trim();
+  if (/^#[0-9a-fA-F]{8}$/.test(s)) {
+    const a = parseInt(s.slice(1, 3), 16) / 255;
+    const r = parseInt(s.slice(3, 5), 16);
+    const g = parseInt(s.slice(5, 7), 16);
+    const b = parseInt(s.slice(7, 9), 16);
+    return `rgba(${r}, ${g}, ${b}, ${Number(a.toFixed(3))})`;
+  }
+  return s || fallback;
+}
+
 export const AppBrandingTab: React.FC<{
   appId: number;
   appName: string;
@@ -144,6 +169,9 @@ export const AppBrandingTab: React.FC<{
   // Identity
   const [appName, setAppName] = useState(initialBranding?.appName || initialAppName || '');
   const [tagline, setTagline] = useState(initialBranding?.tagline || '');
+  const [headline, setHeadline] = useState(initialBranding?.headline || '');
+  const [subheadline, setSubheadline] = useState(initialBranding?.subheadline || '');
+  const [badgeText, setBadgeText] = useState(initialBranding?.badgeText || '');
   const [shortDescription, setShortDescription] = useState(initialBranding?.shortDescription || '');
   const [copyrightText, setCopyrightText] = useState(initialBranding?.copyrightText || '');
 
@@ -222,6 +250,9 @@ export const AppBrandingTab: React.FC<{
     (b: AppBrandingPayload) => {
       setAppName(b.appName || b.app_name || initialAppName || '');
       setTagline(b.tagline || '');
+      setHeadline(b.headline || '');
+      setSubheadline(b.subheadline || '');
+      setBadgeText(b.badgeText || '');
       setShortDescription(b.shortDescription || '');
       setCopyrightText(b.copyrightText || '');
       setLogoUrl(b.logoPath || b.logoUrl || '');
@@ -459,6 +490,9 @@ export const AppBrandingTab: React.FC<{
         body: JSON.stringify({
           appName: appName.trim(),
           tagline: tagline.trim(),
+          headline: headline.trim(),
+          subheadline: subheadline.trim(),
+          badgeText: badgeText.trim(),
           shortDescription: shortDescription.trim(),
           logoUrl: logoUrl.trim(),
           logoFileId,
@@ -581,6 +615,45 @@ export const AppBrandingTab: React.FC<{
                 value={tagline}
                 onChange={(e) => setTagline(e.target.value)}
                 placeholder="Play, Compete & Win"
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label htmlFor="brand-headline" className="block font-medium text-slate-700 dark:text-slate-300">
+                Hero Headline (<code className="font-mono">headline</code>)
+              </label>
+              <input
+                id="brand-headline"
+                value={headline}
+                onChange={(e) => setHeadline(e.target.value)}
+                placeholder="Sweet Puzzle Adventures"
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label htmlFor="brand-subheadline" className="block font-medium text-slate-700 dark:text-slate-300">
+                Subheadline (<code className="font-mono">subheadline</code>)
+              </label>
+              <input
+                id="brand-subheadline"
+                value={subheadline}
+                onChange={(e) => setSubheadline(e.target.value)}
+                placeholder="Match, blast & climb the leaderboard"
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label htmlFor="brand-badge-text" className="block font-medium text-slate-700 dark:text-slate-300">
+                Badge Text (<code className="font-mono">badge_text</code>)
+              </label>
+              <input
+                id="brand-badge-text"
+                value={badgeText}
+                onChange={(e) => setBadgeText(e.target.value)}
+                placeholder="SEASON 2 LIVE"
                 className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 dark:border-slate-700 dark:bg-slate-950"
               />
             </div>
@@ -832,14 +905,14 @@ export const AppBrandingTab: React.FC<{
                 <input
                   type="color"
                   aria-label="Splash Background Color"
-                  value={splashBgColor}
+                  value={toColorPickerHex(splashBgColor, '#0f172a')}
                   onChange={(e) => setSplashBgColor(e.target.value)}
                   className="h-9 w-10 cursor-pointer rounded border border-slate-200 bg-transparent p-0.5 dark:border-slate-700"
                 />
                 <input
                   value={splashBgColor}
                   onChange={(e) => setSplashBgColor(e.target.value)}
-                  placeholder="#0f172a"
+                  placeholder="#0f172a or #AARRGGBB"
                   className="h-9 w-full rounded-lg border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -972,7 +1045,7 @@ export const AppBrandingTab: React.FC<{
                   <input
                     type="color"
                     aria-label={c.aria}
-                    value={c.value}
+                    value={toColorPickerHex(c.value, '#2563eb')}
                     onChange={(e) => c.set(e.target.value)}
                     className="h-9 w-10 shrink-0 cursor-pointer rounded border border-slate-200 bg-transparent p-0.5 dark:border-slate-700"
                   />
@@ -980,6 +1053,7 @@ export const AppBrandingTab: React.FC<{
                     aria-label={`${c.aria} Hex`}
                     value={c.value}
                     onChange={(e) => c.set(e.target.value)}
+                    placeholder="#RRGGBB or #AARRGGBB"
                     className="h-9 w-full rounded-lg border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
@@ -1292,11 +1366,19 @@ export const AppBrandingTab: React.FC<{
                     </div>
                   )}
                   <div className="p-3">
+                    {badgeText && (
+                      <p
+                        className="mb-1 inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-white"
+                        style={{ backgroundColor: toCssColor(accentColor, '#10b981') }}
+                      >
+                        {badgeText}
+                      </p>
+                    )}
                     <p className="font-display text-xs font-semibold">
-                      {homeTitle || `Welcome to ${appName || 'your app'}`}
+                      {headline || homeTitle || `Welcome to ${appName || 'your app'}`}
                     </p>
                     <p className="mt-0.5 text-[11px] opacity-75">
-                      {homeSubtitle || shortDescription || 'Synced live from Aegis Admin Panel'}
+                      {subheadline || homeSubtitle || shortDescription || 'Synced live from Aegis Admin Panel'}
                     </p>
                   </div>
                 </div>
@@ -1304,13 +1386,13 @@ export const AppBrandingTab: React.FC<{
                 <div className="flex gap-2">
                   <div
                     className="flex-1 rounded-lg py-2 text-center text-[11px] font-semibold text-white"
-                    style={{ backgroundColor: primaryColor }}
+                    style={{ backgroundColor: toCssColor(primaryColor, '#2563eb') }}
                   >
                     Primary CTA
                   </div>
                   <div
                     className="flex-1 rounded-lg py-2 text-center text-[11px] font-semibold text-white"
-                    style={{ backgroundColor: accentColor }}
+                    style={{ backgroundColor: toCssColor(accentColor, '#10b981') }}
                   >
                     Accent CTA
                   </div>

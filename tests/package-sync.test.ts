@@ -1319,4 +1319,349 @@ test('Ads Controls, Rewarded Ad Unit, Periodic Interval Clamping (120-300s) & Pl
   }
 });
 
+test('Candy Mind Match v1.2.0: Strict HTTPS, Links, Share, Privacy Policy, Bootstrap, Banners, Game Flags, App Announcements, Events & Error Reports', async () => {
+  const { env, close } = createTestEnv();
+  try {
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(setupRes.status, 201);
+    const cookie = extractCookieValue(setupRes);
+
+    // 1. Register Candy Mind Match v1.2.0 (versionCode 11) with production AdMob IDs
+    const appRes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Candy Mind Match',
+        package_name: 'com.cyberking.candymindmatch',
+        platform: 'android',
+        version_name: '1.2.0',
+        version_code: 11,
+        admobAppId: 'ca-app-pub-7063091077618207~5069274987',
+        connection_config: {
+          firebase_project_id: 'psychic-advantage-nsmzh',
+          firebase_app_id: '1:663704095886:android:51917d3b7fb6839b798ddf',
+        },
+      },
+    });
+    assert.equal(appRes.status, 201);
+    const { app } = (await appRes.json()) as { app: { id: number; appUid: string } };
+
+    // 2. Reject insecure http:// and javascript: URLs with HTTP 400 across remote-config, privacy-policy & announcements
+    const badHttpLink = await apiCall(env, 'PUT', `/api/apps/${app.id}/remote-config`, {
+      cookie,
+      body: {
+        links: { play_store_url: 'http://insecure.example.com/app' },
+      },
+    });
+    assert.equal(badHttpLink.status, 400);
+
+    const badJsShare = await apiCall(env, 'PUT', `/api/apps/${app.id}/remote-config`, {
+      cookie,
+      body: {
+        share: { share_url: 'javascript:alert(1)' },
+      },
+    });
+    assert.equal(badJsShare.status, 400);
+
+    const badPrivacyUrl = await apiCall(env, 'PUT', `/api/apps/${app.id}/privacy-policy`, {
+      cookie,
+      body: { policy_url: 'http://plain.example.com/privacy' },
+    });
+    assert.equal(badPrivacyUrl.status, 400);
+
+    const badAnnUrl = await apiCall(env, 'POST', `/api/apps/${app.id}/announcements`, {
+      cookie,
+      body: {
+        title: 'Bad link',
+        body: 'Test',
+        actionType: 'URL',
+        actionTarget: 'http://insecure.example.com/promo',
+      },
+    });
+    assert.equal(badAnnUrl.status, 400);
+
+    // 3. Configure valid Remote Config with Links, Share Rewards, Privacy Policy, Banners, Extended Ads & Game Flags
+    const putRc = await apiCall(env, 'PUT', `/api/apps/${app.id}/remote-config`, {
+      cookie,
+      body: {
+        ads_enabled: true,
+        use_test_ads: false,
+        admob_app_id: 'ca-app-pub-7063091077618207~5069274987',
+        banner_ad_unit_id: 'ca-app-pub-7063091077618207/1182321667',
+        interstitial_ad_unit_id: 'ca-app-pub-7063091077618207/2422930347',
+        interstitial_interval: 25, // clamps to 10
+        daily_bonus_enabled: true,
+        maintenance_details: {
+          enabled: false,
+          title: 'Scheduled Upgrade',
+          message: 'Back shortly.',
+          retry_after_seconds: 120,
+        },
+        version_gate: {
+          min_supported_version_code: 99, // must clamp safely <= 11
+          updateTitle: 'New Candy Levels!',
+          updateMessage: 'Update to 1.2.0 for bonus coins.',
+          storeUrl: 'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch',
+        },
+        links: {
+          play_store_url: 'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch',
+          privacy_policy_url: 'https://candymindmatch.com/privacy',
+          terms_url: 'https://candymindmatch.com/terms',
+          website_url: 'https://candymindmatch.com',
+          support_url: 'https://candymindmatch.com/support',
+          support_email: 'support@candymindmatch.com',
+        },
+        share: {
+          enabled: true,
+          title: 'Invite Friends to Candy Mind Match',
+          message: 'Play & earn bonus coins!',
+          share_url: 'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch',
+          reward_coins: 100,
+          reward_boosters: 2,
+          cooldown_seconds: 86400,
+          max_rewards_per_day: 3,
+        },
+        banners: [
+          {
+            id: 'banner_season_2',
+            enabled: true,
+            title: 'Season 2 Mega Match',
+            message: 'Win double boosters today',
+            badge: 'HOT',
+            cta_label: 'Play Level',
+            actionType: 'LEVELS',
+            actionTarget: '15',
+            priority: 10,
+          },
+        ],
+        feature_flags: {
+          share_reward_enabled: true,
+          hints_enabled: true,
+          shuffle_enabled: false,
+          live_banners_enabled: true,
+          online_prompt_enabled: true,
+          streak_multiplier_enabled: true,
+          early_finish_allowed: false,
+        },
+      },
+    });
+    assert.equal(putRc.status, 200);
+
+    const putPp = await apiCall(env, 'PUT', `/api/apps/${app.id}/privacy-policy`, {
+      cookie,
+      body: {
+        last_updated: '2026-12-01',
+        intro_text: 'Candy Mind Match respects your privacy.',
+        policy_url: 'https://candymindmatch.com/privacy',
+        sections: [
+          { title: 'Data Collected', body: 'Only anonymous crash telemetry and game progress.' },
+          { title: 'Ads & Consent', body: 'Google AdMob serves standard family-safe ads.' },
+        ],
+      },
+    });
+    assert.equal(putPp.status, 200);
+
+    // 4. Create pinned announcement with action metadata
+    const annRes = await apiCall(env, 'POST', `/api/apps/${app.id}/announcements`, {
+      cookie,
+      body: {
+        title: 'Weekend Blitz!',
+        body: 'Earn 2x coins on every 3-star clear.',
+        priority: 50,
+        active: 1,
+        badge: 'LIVE',
+        ctaText: 'Play Now',
+        actionType: 'PLAY',
+        actionTarget: 'blitz',
+        isPinned: true,
+      },
+    });
+    assert.equal(annRes.status, 201);
+
+    // 5. Verify CORS Preflight allows Android SDK headers
+    const preflightRes = await handleApiRequest(
+      new Request('http://localhost:3000/api/v1/errors/report', {
+        method: 'OPTIONS',
+        headers: {
+          host: 'localhost:3000',
+          origin: 'https://android.local',
+          'access-control-request-headers': 'X-Aegis-Namespace, X-App-Version-Code, X-App-Version-Name, Cache-Control',
+        },
+      }),
+      env
+    );
+    assert.equal(preflightRes.status, 204);
+    const allowedHeaders = preflightRes.headers.get('access-control-allow-headers') || '';
+    assert.ok(allowedHeaders.includes('X-Aegis-Namespace'));
+    assert.ok(allowedHeaders.includes('X-App-Version-Code'));
+    assert.ok(allowedHeaders.includes('X-App-Version-Name'));
+    assert.ok(allowedHeaders.includes('Cache-Control'));
+
+    // 6. Verify /api/v1/sdk/remote-config, /api/v1/sdk/privacy-policy, /api/v1/sdk/bootstrap, /api/v1/sdk/data/app_announcements, /api/v1/sdk/store
+    const [rcRes, ppRes, bootRes, dataAnnRes, storeRes] = await Promise.all([
+      apiCall(env, 'GET', '/api/v1/sdk/remote-config?package_name=com.cyberking.candymindmatch'),
+      apiCall(env, 'GET', '/api/v1/sdk/privacy-policy?package_name=com.cyberking.candymindmatch'),
+      apiCall(env, 'GET', '/api/v1/sdk/bootstrap?package_name=com.cyberking.candymindmatch'),
+      apiCall(env, 'GET', '/api/v1/sdk/data/app_announcements?package_name=com.cyberking.candymindmatch'),
+      apiCall(env, 'GET', '/api/v1/sdk/store?package_name=com.cyberking.candymindmatch'),
+    ]);
+    for (const r of [rcRes, ppRes, bootRes, dataAnnRes, storeRes]) {
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, max-age=0');
+    }
+
+    const rcJson = (await rcRes.json()) as {
+      ads: {
+        admob_app_id: string;
+        banner_ad_unit_id: string;
+        interstitial_ad_unit_id: string;
+        use_test_ads: boolean;
+        interstitial_interval: number;
+        daily_bonus_enabled: boolean;
+      };
+      version_gate: {
+        latest_version_code: number;
+        min_supported_version_code: number;
+        updateTitle: string;
+      };
+      links: { play_store_url: string; support_email: string };
+      share: { reward_coins: number; reward_boosters: number };
+      privacy_policy: { last_updated: string; sections: Array<{ title: string }> };
+      banners: Array<{ id: string; actionType: string; actionTarget: string }>;
+      feature_flags: Record<string, boolean>;
+    };
+    assert.equal(rcJson.ads.admob_app_id, 'ca-app-pub-7063091077618207~5069274987');
+    assert.equal(rcJson.ads.banner_ad_unit_id, 'ca-app-pub-7063091077618207/1182321667');
+    assert.equal(rcJson.ads.interstitial_ad_unit_id, 'ca-app-pub-7063091077618207/2422930347');
+    assert.equal(rcJson.ads.use_test_ads, false);
+    assert.equal(rcJson.ads.interstitial_interval, 10);
+    assert.equal(rcJson.ads.daily_bonus_enabled, true);
+    assert.equal(rcJson.version_gate.latest_version_code, 11);
+    assert.equal(rcJson.version_gate.min_supported_version_code, 11);
+    assert.equal(rcJson.version_gate.updateTitle, 'New Candy Levels!');
+    assert.equal(rcJson.links.support_email, 'support@candymindmatch.com');
+    assert.equal(rcJson.share.reward_coins, 100);
+    assert.equal(rcJson.share.reward_boosters, 2);
+    assert.equal(rcJson.privacy_policy.last_updated, '2026-12-01');
+    assert.equal(rcJson.privacy_policy.sections.length, 2);
+    assert.equal(rcJson.banners[0].actionType, 'LEVELS');
+    assert.equal(rcJson.feature_flags.share_reward_enabled, true);
+    assert.equal(rcJson.feature_flags.shuffle_enabled, false);
+    assert.equal(rcJson.feature_flags.early_finish_allowed, false);
+
+    const ppJson = (await ppRes.json()) as {
+      ok: boolean;
+      last_updated: string;
+      sections: Array<{ title: string }>;
+    };
+    assert.equal(ppJson.ok, true);
+    assert.equal(ppJson.last_updated, '2026-12-01');
+    assert.equal(ppJson.sections.length, 2);
+
+    const bootJson = (await bootRes.json()) as {
+      ok: boolean;
+      remote_config: { package_name: string };
+      announcements: Array<{ badge: string; isPinned: boolean }>;
+      privacy_policy: { last_updated: string };
+    };
+    assert.equal(bootJson.ok, true);
+    assert.equal(bootJson.remote_config.package_name, 'com.cyberking.candymindmatch');
+    assert.equal(bootJson.announcements[0].badge, 'LIVE');
+    assert.equal(bootJson.announcements[0].isPinned, true);
+    assert.equal(bootJson.privacy_policy.last_updated, '2026-12-01');
+
+    const dataAnnJson = (await dataAnnRes.json()) as {
+      count: number;
+      records: Array<{ record_uid: string; ctaText: string; actionType: string; isPinned: boolean }>;
+    };
+    assert.equal(dataAnnJson.count, 1);
+    assert.ok(dataAnnJson.records[0].record_uid.startsWith('ann_'));
+    assert.equal(dataAnnJson.records[0].ctaText, 'Play Now');
+    assert.equal(dataAnnJson.records[0].actionType, 'PLAY');
+    assert.equal(dataAnnJson.records[0].isPinned, true);
+
+    const storeJson = (await storeRes.json()) as {
+      announcements: Array<{ badge: string; ctaText: string; actionType: string; isPinned: boolean }>;
+    };
+    assert.equal(storeJson.announcements[0].badge, 'LIVE');
+    assert.equal(storeJson.announcements[0].ctaText, 'Play Now');
+    assert.equal(storeJson.announcements[0].actionType, 'PLAY');
+    assert.equal(storeJson.announcements[0].isPinned, true);
+
+    // 7. Heartbeat with namespace, screen, trigger, is_online; Batched Events; and Error Report without CSRF blocking
+    const hbRes = await apiCall(env, 'POST', '/api/v1/sdk/heartbeat', {
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        namespace: 'ns_atlas_android_app_a252cf',
+        version_name: '1.2.0',
+        version_code: 11,
+        is_online: true,
+        screen: 'home',
+        trigger: 'app_resume',
+        timestamp_ms: Date.now(),
+      },
+    });
+    assert.equal(hbRes.status, 200);
+    const hbJson = (await hbRes.json()) as {
+      heartbeat: { namespace: string; screen: string; trigger: string; is_online: boolean };
+    };
+    assert.equal(hbJson.heartbeat.namespace, 'ns_atlas_android_app_a252cf');
+    assert.equal(hbJson.heartbeat.screen, 'home');
+    assert.equal(hbJson.heartbeat.trigger, 'app_resume');
+    assert.equal(hbJson.heartbeat.is_online, true);
+
+    const eventsRes = await apiCall(env, 'POST', '/api/v1/sdk/events', {
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        namespace: 'ns_atlas_android_app_a252cf',
+        events: [
+          {
+            event: 'coin_shop_candy_mixer',
+            params: { coins: 150, boosters: 1, screen: 'coin_shop' },
+          },
+          {
+            event: 'share_reward_granted',
+            params: { coins: 100, source: 'whatsapp_share' },
+          },
+          {
+            event: 'save_integrity_reset',
+            severity: 'warn',
+            params: { reason: 'checksum_mismatch' },
+          },
+        ],
+      },
+    });
+    assert.equal(eventsRes.status, 201);
+    const eventsJson = (await eventsRes.json()) as { recorded: number };
+    assert.equal(eventsJson.recorded, 3);
+
+    const errRes = await apiCall(env, 'POST', '/api/v1/errors/report', {
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        namespace: 'ns_atlas_android_app_a252cf',
+        severity: 'error',
+        error_type: 'BillingClientTimeout',
+        message: 'Play billing connection timed out',
+        screen: 'coin_shop',
+        version_name: '1.2.0',
+        version_code: 11,
+      },
+    });
+    assert.equal(errRes.status, 201);
+    assert.equal(errRes.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, max-age=0');
+
+    const wsRes = await apiCall(env, 'GET', `/api/apps/${app.id}/workspace`, { cookie });
+    const wsJson = (await wsRes.json()) as {
+      recentEvents: Array<{ eventName: string; payload?: Record<string, unknown> }>;
+    };
+    const eventNames = wsJson.recentEvents.map((e) => e.eventName);
+    assert.ok(eventNames.includes('coin_shop_candy_mixer'));
+    assert.ok(eventNames.includes('share_reward_granted'));
+    assert.ok(eventNames.includes('BillingClientTimeout'));
+  } finally {
+    close();
+  }
+});
+
 

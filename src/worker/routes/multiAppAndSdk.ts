@@ -37,9 +37,11 @@ import { toCsv } from '../../lib/csv.ts';
 import {
   derivePackageNameFromInput,
   extractAdControls,
+  extractAnnouncementMetaMap,
   extractAppVersionCode,
   extractConnectionConfig,
   extractFirebaseMetadata,
+  isValidPackageNameFormat,
   normalizePackageName,
   parseQuickConnectJson,
   parseVersionCode,
@@ -2649,7 +2651,14 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       featureFlags: cleanFlags,
       collections,
       notices: publishedNotices,
-      announcements: activeAnnouncements.map((a) => formatAnnouncementRow(a, pkg)),
+      announcements: (() => {
+        const annMetaMap = extractAnnouncementMetaMap(app.settingsJson);
+        return activeAnnouncements.map((a) => formatAnnouncementRow(a, pkg, annMetaMap));
+      })(),
+      links: remotePayload.links,
+      share: remotePayload.share,
+      privacy_policy: remotePayload.privacy_policy,
+      banners: remotePayload.banners,
       remote_config: remotePayload,
     });
   });
@@ -2761,111 +2770,446 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
     return jsonResponse({ user: appUser, isNew }, isNew ? 201 : 200);
   });
 
-  router.post('/api/v1/sdk/events', async (ctx: WorkerContext) => {
-    const auth = await authenticateSdkRequest(ctx, 'events:write');
-    if (!auth.ok) return auth.response;
-    const { app } = auth;
+  const resolveSdkAppForTelemetryWrite = async (
+    ctx: WorkerContext,
+    rawPkgHint: string
+  ): Promise<{ ok: true; app: typeof connectedApps.$inferSelect } | { ok: false; response: Response }> => {
+    const authHeader = ctx.request.headers.get('authorization') || '';
+    const hasApiKey = Boolean(
+      (ctx.request.headers.get('x-api-key') || '').trim() || authHeader.startsWith('Bearer ')
+    );
+    const hasAppId = Boolean(
+      (ctx.request.headers.get('x-app-id') || ctx.url.searchParams.get('appId') || '').trim()
+    );
 
-    const body = await readJsonBody<{
+    if (hasApiKey || hasAppId) {
+      return authenticateSdkRequest(ctx, 'events:write', rawPkgHint);
+    }
+
+    const pkgCandidate = sanitizeText(
+      rawPkgHint ||
+        ctx.request.headers.get('x-package-name') ||
+        ctx.url.searchParams.get('package_name') ||
+        ctx.url.searchParams.get('packageName') ||
+        '',
+      180
+    );
+    if (!pkgCandidate) {
+      return {
+        ok: false,
+        response: errorResponse(
+          401,
+          'Unauthorized: X-API-Key with X-App-Id or package_name is required.'
+        ),
+      };
+    }
+    if (!isValidPackageNameFormat(pkgCandidate)) {
+      return {
+        ok: false,
+        response: errorResponse(
+          400,
+          'Invalid package_name format. Expected reverse-DNS package like com.company.myapp.'
+        ),
+      };
+    }
+
+    const normalizedPkg = normalizePackageName(pkgCandidate);
+    const rows = await ctx.db
+      .select()
+      .from(connectedApps)
+      .where(
+        sql`(lower(${connectedApps.packageName}) = ${normalizedPkg} OR lower(trim(${connectedApps.packageOrDomain})) = ${normalizedPkg})`
+      )
+      .limit(1);
+    const app = rows[0];
+    if (!app) {
+      return {
+        ok: false,
+        response: errorResponse(404, 'No connected application found for this package_name.', {
+          code: 'APP_NOT_FOUND',
+          package_name: normalizedPkg,
+        }),
+      };
+    }
+    ctx.sdkAppId = app.id;
+    const settings = (app.settingsJson || {}) as Record<string, unknown>;
+    if (settings.requireSdkKeyForPackageSync) {
+      return {
+        ok: false,
+        response: errorResponse(401, 'Unauthorized: X-API-Key is required for this application.', {
+          code: 'API_KEY_REQUIRED',
+          package_name: normalizedPkg,
+        }),
+      };
+    }
+    if (app.status === 'disconnected') {
+      return {
+        ok: false,
+        response: errorResponse(403, 'Application connection is currently disabled (disconnected).', {
+          code: 'APP_DISCONNECTED',
+          appUid: app.appUid,
+          package_name: normalizedPkg,
+        }),
+      };
+    }
+    return { ok: true, app };
+  };
+
+  router.post('/api/v1/sdk/events', async (ctx: WorkerContext) => {
+    interface SdkEventInput {
+      package_name?: string;
+      packageName?: string;
+      namespace?: string;
       externalUserId?: string;
       eventType?: string;
+      event_type?: string;
       eventName?: string;
+      event?: string;
+      name?: string;
       severity?: string;
       latencyMs?: number;
       adConfigId?: number;
+      screen?: string;
+      trigger?: string;
+      version_name?: string;
+      version_code?: number | string;
+      timestamp_ms?: number | string;
       payload?: Record<string, unknown>;
-    }>(ctx.request);
-
-    const eventType = sanitizeText(body.eventType || 'analytics', 40) || 'analytics';
-    const eventName = sanitizeText(body.eventName, 120);
-    if (!eventName) {
-      return errorResponse(400, 'eventName is required.');
+      params?: Record<string, unknown>;
+      properties?: Record<string, unknown>;
     }
 
-    const severity = ['info', 'warn', 'error', 'critical'].includes(body.severity || '')
-      ? (body.severity as string)
-      : 'info';
-    const latencyMs = Math.max(0, Math.round(Number(body.latencyMs) || 0));
+    const body = await readJsonBody<
+      SdkEventInput & {
+        events?: SdkEventInput[];
+      }
+    >(ctx.request);
 
-    let appUserId: number | null = null;
-    if (body.externalUserId) {
-      const u = await ctx.db
-        .select({ id: appUsers.id })
-        .from(appUsers)
-        .where(
-          and(
-            eq(appUsers.appId, app.id),
-            eq(appUsers.externalUserId, sanitizeText(body.externalUserId, 120))
-          )
-        )
-        .limit(1);
-      appUserId = u[0]?.id ?? null;
-    }
+    const rawPkg = sanitizeText(body.package_name || body.packageName || '', 180);
+    const resolved = await resolveSdkAppForTelemetryWrite(ctx, rawPkg);
+    if (!resolved.ok) return resolved.response;
+    const { app } = resolved;
 
-    const inserted = await ctx.db
-      .insert(appEvents)
-      .values({
-        appId: app.id,
-        appUserId,
-        eventType,
-        eventName,
-        severity,
-        latencyMs,
-        payload: body.payload && typeof body.payload === 'object' ? body.payload : {},
-      })
-      .returning();
+    const batch: SdkEventInput[] =
+      Array.isArray(body.events) && body.events.length > 0 ? body.events.slice(0, 50) : [body];
 
-    // Optional atomic AdMob impression/click tracking
-    if (body.adConfigId && (eventType === 'ad_impression' || eventType === 'ad_click')) {
-      const adId = Number(body.adConfigId);
-      const adRows = await ctx.db
-        .select()
-        .from(adConfigs)
-        .where(and(eq(adConfigs.id, adId), eq(adConfigs.appId, app.id)))
-        .limit(1);
-      if (adRows[0]) {
-        const addedImpr = eventType === 'ad_impression' ? 1 : 0;
-        const addedClicks = eventType === 'ad_click' ? 1 : 0;
-        const addedRevCents =
-          addedImpr > 0 && adRows[0].ecpmCents > 0
-            ? Math.round(adRows[0].ecpmCents / 1000)
-            : 0;
-        await ctx.db
-          .update(adConfigs)
-          .set({
-            impressions: sql`${adConfigs.impressions} + ${addedImpr}`,
-            clicks: sql`${adConfigs.clicks} + ${addedClicks}`,
-            revenueCents: sql`${adConfigs.revenueCents} + ${addedRevCents}`,
-            updatedAt: new Date(),
-          })
-          .where(eq(adConfigs.id, adId));
+    const insertedRows: Array<typeof appEvents.$inferSelect> = [];
+    let errorIncrement = 0;
+    let maxLatencyMs = 0;
+    let hasCritical = false;
+
+    for (const item of batch) {
+      const eventType =
+        sanitizeText(item.eventType || item.event_type || body.eventType || 'analytics', 40) ||
+        'analytics';
+      const eventName = sanitizeText(item.eventName || item.event || item.name, 120);
+      if (!eventName) {
+        if (batch.length === 1) {
+          return errorResponse(400, 'eventName (or event) is required.');
+        }
+        continue;
+      }
+
+      const rawSeverity = item.severity || body.severity || '';
+      const severity = ['info', 'warn', 'error', 'critical'].includes(rawSeverity)
+        ? rawSeverity
+        : 'info';
+      const latencyMs = Math.max(0, Math.round(Number(item.latencyMs ?? body.latencyMs) || 0));
+      if (latencyMs > maxLatencyMs) maxLatencyMs = latencyMs;
+
+      const extUserId = sanitizeText(item.externalUserId || body.externalUserId, 120);
+      let appUserId: number | null = null;
+      if (extUserId) {
+        const u = await ctx.db
+          .select({ id: appUsers.id })
+          .from(appUsers)
+          .where(and(eq(appUsers.appId, app.id), eq(appUsers.externalUserId, extUserId)))
+          .limit(1);
+        appUserId = u[0]?.id ?? null;
+      }
+
+      const basePayload =
+        item.payload && typeof item.payload === 'object'
+          ? item.payload
+          : item.params && typeof item.params === 'object'
+            ? item.params
+            : item.properties && typeof item.properties === 'object'
+              ? item.properties
+              : {};
+      const enrichedPayload: Record<string, unknown> = { ...basePayload };
+      const ns = sanitizeText(
+        item.namespace || body.namespace || ctx.request.headers.get('x-aegis-namespace') || '',
+        100
+      );
+      const scr = sanitizeText(item.screen || body.screen || '', 80);
+      const trg = sanitizeText(item.trigger || body.trigger || '', 80);
+      const verName = sanitizeText(
+        item.version_name || body.version_name || ctx.request.headers.get('x-app-version-name') || '',
+        40
+      );
+      const verCodeNum = Number(
+        item.version_code ?? body.version_code ?? ctx.request.headers.get('x-app-version-code') ?? 0
+      );
+      if (ns && enrichedPayload.namespace === undefined) enrichedPayload.namespace = ns;
+      if (scr && enrichedPayload.screen === undefined) enrichedPayload.screen = scr;
+      if (trg && enrichedPayload.trigger === undefined) enrichedPayload.trigger = trg;
+      if (verName && enrichedPayload.version_name === undefined) enrichedPayload.version_name = verName;
+      if (Number.isFinite(verCodeNum) && verCodeNum > 0 && enrichedPayload.version_code === undefined) {
+        enrichedPayload.version_code = Math.floor(verCodeNum);
+      }
+      if (item.timestamp_ms !== undefined && enrichedPayload.timestamp_ms === undefined) {
+        enrichedPayload.timestamp_ms = Number(item.timestamp_ms) || Date.now();
+      }
+
+      const inserted = await ctx.db
+        .insert(appEvents)
+        .values({
+          appId: app.id,
+          appUserId,
+          eventType,
+          eventName,
+          severity,
+          latencyMs,
+          payload: enrichedPayload,
+        })
+        .returning();
+      if (inserted[0]) insertedRows.push(inserted[0]);
+
+      // Optional atomic AdMob impression/click tracking
+      const targetAdConfigId = item.adConfigId ?? body.adConfigId;
+      if (targetAdConfigId && (eventType === 'ad_impression' || eventType === 'ad_click')) {
+        const adId = Number(targetAdConfigId);
+        const adRows = await ctx.db
+          .select()
+          .from(adConfigs)
+          .where(and(eq(adConfigs.id, adId), eq(adConfigs.appId, app.id)))
+          .limit(1);
+        if (adRows[0]) {
+          const addedImpr = eventType === 'ad_impression' ? 1 : 0;
+          const addedClicks = eventType === 'ad_click' ? 1 : 0;
+          const addedRevCents =
+            addedImpr > 0 && adRows[0].ecpmCents > 0
+              ? Math.round(adRows[0].ecpmCents / 1000)
+              : 0;
+          await ctx.db
+            .update(adConfigs)
+            .set({
+              impressions: sql`${adConfigs.impressions} + ${addedImpr}`,
+              clicks: sql`${adConfigs.clicks} + ${addedClicks}`,
+              revenueCents: sql`${adConfigs.revenueCents} + ${addedRevCents}`,
+              updatedAt: new Date(),
+            })
+            .where(eq(adConfigs.id, adId));
+        }
+      }
+
+      if (severity === 'error' || severity === 'critical') {
+        errorIncrement += 1;
+        if (severity === 'critical') hasCritical = true;
+        await dispatchWebhooksForEvent(
+          ctx,
+          app.id,
+          'app.error',
+          { eventName, severity, payload: enrichedPayload },
+          app.appUid
+        );
       }
     }
 
-    // Update app health & heartbeat telemetry
-    const isError = severity === 'error' || severity === 'critical';
+    if (insertedRows.length === 0) {
+      return errorResponse(400, 'At least one valid event with eventName (or event) is required.');
+    }
+
     await ctx.db
       .update(connectedApps)
       .set({
         lastHeartbeatAt: new Date(),
-        lastLatencyMs: latencyMs > 0 ? latencyMs : app.lastLatencyMs,
-        errorCount24h: isError ? sql`${connectedApps.errorCount24h} + 1` : app.errorCount24h,
-        healthStatus: severity === 'critical' ? 'degraded' : app.healthStatus,
+        lastLatencyMs: maxLatencyMs > 0 ? maxLatencyMs : app.lastLatencyMs,
+        errorCount24h:
+          errorIncrement > 0 ? sql`${connectedApps.errorCount24h} + ${errorIncrement}` : app.errorCount24h,
+        healthStatus: hasCritical ? 'degraded' : app.healthStatus,
       })
       .where(eq(connectedApps.id, app.id))
       .catch(() => {});
 
-    if (isError) {
+    return jsonResponse(
+      {
+        ok: true,
+        recorded: insertedRows.length,
+        event: insertedRows[0],
+        events: insertedRows,
+      },
+      201
+    );
+  });
+
+  router.post('/api/v1/errors/report', async (ctx: WorkerContext) => {
+    interface ErrorReportItem {
+      package_name?: string;
+      packageName?: string;
+      namespace?: string;
+      severity?: string;
+      error_type?: string;
+      errorType?: string;
+      type?: string;
+      name?: string;
+      message?: string;
+      error_message?: string;
+      errorMessage?: string;
+      stack_trace?: string;
+      stackTrace?: string;
+      stack?: string;
+      screen?: string;
+      version_name?: string;
+      versionName?: string;
+      version_code?: number | string;
+      versionCode?: number | string;
+      timestamp_ms?: number | string;
+      externalUserId?: string;
+      context?: Record<string, unknown>;
+      payload?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
+    }
+
+    const body = await readJsonBody<
+      ErrorReportItem & {
+        errors?: ErrorReportItem[];
+        reports?: ErrorReportItem[];
+      }
+    >(ctx.request);
+
+    const rawPkg = sanitizeText(body.package_name || body.packageName || '', 180);
+    const resolved = await resolveSdkAppForTelemetryWrite(ctx, rawPkg);
+    if (!resolved.ok) return resolved.response;
+    const { app } = resolved;
+
+    const batch: ErrorReportItem[] = Array.isArray(body.errors) && body.errors.length > 0
+      ? body.errors.slice(0, 30)
+      : Array.isArray(body.reports) && body.reports.length > 0
+        ? body.reports.slice(0, 30)
+        : [body];
+
+    const insertedRows: Array<typeof appEvents.$inferSelect> = [];
+    let hasCritical = false;
+
+    for (const item of batch) {
+      const errorType = sanitizeText(
+        item.error_type || item.errorType || item.type || item.name || body.error_type || '',
+        120
+      );
+      const message = sanitizeText(
+        item.message || item.error_message || item.errorMessage || body.message || '',
+        1000
+      );
+      if (!message && !errorType) {
+        if (batch.length === 1) {
+          return errorResponse(400, 'error_type or message is required.');
+        }
+        continue;
+      }
+
+      const rawSeverity = String(item.severity || body.severity || 'error').toLowerCase();
+      const severity = ['warn', 'error', 'critical'].includes(rawSeverity) ? rawSeverity : 'error';
+      if (severity === 'critical') hasCritical = true;
+
+      const stackTrace = sanitizeText(
+        item.stack_trace || item.stackTrace || item.stack || '',
+        4000
+      );
+      const screen = sanitizeText(item.screen || body.screen || '', 80);
+      const versionName = sanitizeText(
+        item.version_name ||
+          item.versionName ||
+          body.version_name ||
+          ctx.request.headers.get('x-app-version-name') ||
+          app.currentVersion,
+        40
+      );
+      const versionCodeNum = Number(
+        item.version_code ??
+          item.versionCode ??
+          body.version_code ??
+          ctx.request.headers.get('x-app-version-code') ??
+          0
+      );
+      const namespace = sanitizeText(
+        item.namespace ||
+          body.namespace ||
+          ctx.request.headers.get('x-aegis-namespace') ||
+          app.backendNamespace,
+        100
+      );
+      const extraContext =
+        item.context && typeof item.context === 'object'
+          ? item.context
+          : item.payload && typeof item.payload === 'object'
+            ? item.payload
+            : item.metadata && typeof item.metadata === 'object'
+              ? item.metadata
+              : {};
+
+      const payload: Record<string, unknown> = {
+        ...extraContext,
+        error_type: errorType || 'client_error_report',
+        message: message || errorType,
+        ...(stackTrace ? { stack_trace: stackTrace } : {}),
+        ...(screen ? { screen } : {}),
+        ...(versionName ? { version_name: versionName } : {}),
+        ...(Number.isFinite(versionCodeNum) && versionCodeNum > 0
+          ? { version_code: Math.floor(versionCodeNum) }
+          : {}),
+        namespace,
+        timestamp_ms: Number(item.timestamp_ms ?? body.timestamp_ms) || Date.now(),
+      };
+
+      const eventName = errorType || 'client_error_report';
+      const inserted = await ctx.db
+        .insert(appEvents)
+        .values({
+          appId: app.id,
+          appUserId: null,
+          eventType: 'error',
+          eventName,
+          severity,
+          latencyMs: 0,
+          payload,
+        })
+        .returning();
+      if (inserted[0]) insertedRows.push(inserted[0]);
+
       await dispatchWebhooksForEvent(
         ctx,
         app.id,
         'app.error',
-        { eventName, severity, payload: body.payload ?? {} },
+        { eventName, severity, payload },
         app.appUid
       );
     }
 
-    return jsonResponse({ event: inserted[0] }, 201);
+    if (insertedRows.length === 0) {
+      return errorResponse(400, 'At least one valid error report with error_type or message is required.');
+    }
+
+    await ctx.db
+      .update(connectedApps)
+      .set({
+        lastHeartbeatAt: new Date(),
+        errorCount24h: sql`${connectedApps.errorCount24h} + ${insertedRows.length}`,
+        healthStatus: hasCritical ? 'degraded' : app.healthStatus,
+      })
+      .where(eq(connectedApps.id, app.id))
+      .catch(() => {});
+
+    return jsonResponse(
+      {
+        ok: true,
+        package_name: app.packageName || app.packageOrDomain,
+        recorded: insertedRows.length,
+        error: insertedRows[0],
+        errors: insertedRows,
+      },
+      201
+    );
   });
 
   router.post('/api/v1/sdk/transactions', async (ctx: WorkerContext) => {

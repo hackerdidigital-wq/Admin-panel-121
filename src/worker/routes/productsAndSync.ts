@@ -12,6 +12,7 @@ import {
 } from '../../db/schema.ts';
 import { ensureSystemSeeded } from '../../db/seed.ts';
 import { formatBrandingForSdk } from '../../lib/appBranding.ts';
+import { extractAnnouncementMetaMap } from '../../lib/packageSync.ts';
 import {
   buildSdkMediaPath,
   formatProductForAdmin,
@@ -1228,6 +1229,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
     const packages = products.filter((p) => p.item_type === 'package');
     const categoriesList = Array.from(new Set(products.map((p) => p.category).filter(Boolean))).sort();
 
+    const annMetaMap = extractAnnouncementMetaMap(app.settingsJson);
     const sdkBranding = formatBrandingForSdk(
       { ...app, packageName: packageName || app.packageName },
       origin
@@ -1250,7 +1252,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       products,
       offers,
       packages,
-      announcements: announcementsRows.map((a) => formatAnnouncementRow(a, packageName)),
+      announcements: announcementsRows.map((a) => formatAnnouncementRow(a, packageName, annMetaMap)),
       branding: sdkBranding,
       remote_config: buildRemoteConfigPayload({
         app,

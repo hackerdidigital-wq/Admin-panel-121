@@ -25,7 +25,7 @@ export const DEFAULT_DARK_COLORS = {
 export const DEFAULT_SPLASH_BG_COLOR = '#0f172a';
 export const DEFAULT_SPLASH_DURATION_MS = 2000;
 
-const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export type CustomBrandingScalar = string | number | boolean;
@@ -33,6 +33,9 @@ export type CustomBrandingScalar = string | number | boolean;
 export interface AppBrandingStored {
   tagline: string;
   shortDescription: string;
+  headline: string;
+  subheadline: string;
+  badgeText: string;
   logoUrl: string;
   logoFileId: number | null;
   homeImageUrl: string;
@@ -110,11 +113,11 @@ export function sanitizePublicWebUrl(raw: unknown): string {
   if (!cleaned) return '';
   try {
     const parsed = new URL(cleaned);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    if (parsed.protocol === 'https:' && parsed.hostname) {
       return parsed.toString();
     }
   } catch {
-    // Reject invalid or non-HTTP URLs
+    // Strictly require valid https:// URL
   }
   return '';
 }
@@ -169,6 +172,9 @@ export function getDefaultAppBranding(): AppBrandingStored {
   return {
     tagline: '',
     shortDescription: '',
+    headline: '',
+    subheadline: '',
+    badgeText: '',
     logoUrl: '',
     logoFileId: null,
     homeImageUrl: '',
@@ -237,6 +243,9 @@ export function extractAppBranding(settingsJson: unknown): AppBrandingStored {
   return {
     tagline: sanitizeText(raw.tagline, 180),
     shortDescription: sanitizeText(raw.shortDescription ?? raw.short_description, 500),
+    headline: sanitizeText(raw.headline ?? raw.homeTitle ?? raw.home_title, 140),
+    subheadline: sanitizeText(raw.subheadline ?? raw.homeSubtitle ?? raw.home_subtitle ?? raw.tagline, 240),
+    badgeText: sanitizeText(raw.badgeText ?? raw.badge_text, 60),
     logoUrl,
     logoFileId,
     homeImageUrl,
@@ -399,6 +408,9 @@ export function sanitizeBrandingInput(
 
   const rawTagline = pick(body.tagline);
   const rawShortDesc = pick(body.shortDescription, body.short_description);
+  const rawHeadline = pick(body.headline);
+  const rawSubheadline = pick(body.subheadline);
+  const rawBadgeText = pick(body.badgeText, body.badge_text);
   const rawHomeTitle = pick(body.homeTitle, body.home_title, homeScreen.title);
   const rawHomeSubtitle = pick(body.homeSubtitle, body.home_subtitle, homeScreen.subtitle);
   const rawSplashTitle = pick(body.splashTitle, body.splash_title, splash.title);
@@ -488,6 +500,10 @@ export function sanitizeBrandingInput(
     tagline: rawTagline !== undefined ? sanitizeText(rawTagline, 180) : existing.tagline,
     shortDescription:
       rawShortDesc !== undefined ? sanitizeText(rawShortDesc, 500) : existing.shortDescription,
+    headline: rawHeadline !== undefined ? sanitizeText(rawHeadline, 140) : existing.headline,
+    subheadline:
+      rawSubheadline !== undefined ? sanitizeText(rawSubheadline, 240) : existing.subheadline,
+    badgeText: rawBadgeText !== undefined ? sanitizeText(rawBadgeText, 60) : existing.badgeText,
     logoUrl,
     logoFileId,
     homeImageUrl,
@@ -619,6 +635,9 @@ export function formatBrandingForSdk(app: BrandingAppRecordLike, origin?: string
   const splashImageUrl = resolveAbsoluteMediaUrl(splashPath, origin);
   const updatedAt = stored.updatedAt || toIsoTimestamp(app.updatedAt, new Date().toISOString());
 
+  const effectiveHeadline = stored.headline || stored.homeTitle;
+  const effectiveSubheadline = stored.subheadline || stored.homeSubtitle || stored.tagline;
+
   return {
     appId: app.id,
     app_uid: app.appUid,
@@ -626,6 +645,9 @@ export function formatBrandingForSdk(app: BrandingAppRecordLike, origin?: string
     app_name: app.name,
     tagline: stored.tagline,
     short_description: stored.shortDescription,
+    headline: effectiveHeadline,
+    subheadline: effectiveSubheadline,
+    badge_text: stored.badgeText,
     logo_url: logoUrl,
     logo_path: logoPath,
     logo_file_id: stored.logoFileId,
@@ -636,6 +658,8 @@ export function formatBrandingForSdk(app: BrandingAppRecordLike, origin?: string
     splash_image_path: splashPath,
     splash_image_file_id: stored.splashImageFileId,
     theme_mode: stored.themeMode,
+    primary_color: stored.primaryColor,
+    accent_color: stored.accentColor,
     primary_color_hex: stored.primaryColor,
     secondary_color_hex: stored.secondaryColor,
     accent_color_hex: stored.accentColor,
@@ -699,6 +723,9 @@ export function formatBrandingForAdmin(app: BrandingAppRecordLike, origin?: stri
     appName: app.name,
     packageName: sdk.package_name,
     shortDescription: stored.shortDescription,
+    headline: stored.headline,
+    subheadline: stored.subheadline,
+    badgeText: stored.badgeText,
     logoUrl: sdk.logo_url,
     logoPath: sdk.logo_path,
     logoFileId: stored.logoFileId,

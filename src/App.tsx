@@ -290,7 +290,7 @@ const AdminWorkspace: React.FC = () => {
           onNavigate={navigate}
         />
 
-        <main className="mx-auto w-full max-w-[1600px] flex-1 p-4 lg:p-6">
+        <main className="mx-auto w-full min-w-0 max-w-[1600px] flex-1 overflow-x-clip p-4 lg:p-6">
           <WorkspaceErrorBoundary key={activeView}>{renderView()}</WorkspaceErrorBoundary>
         </main>
       </div>

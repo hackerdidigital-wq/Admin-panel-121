@@ -327,6 +327,13 @@ export function parseBonusMoves(raw: unknown): number {
   return Math.min(100_000, Math.floor(num));
 }
 
+export function parseBonusMixers(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.min(100_000, Math.floor(num));
+}
+
 export function parseScoreSurge(raw: unknown): number | boolean {
   if (typeof raw === 'boolean') return raw;
   if (typeof raw === 'string') {
@@ -380,14 +387,22 @@ export function resolveOfferMetadataPatch(params: {
     else delete out.cta_label;
   }
 
-  const rawBonusMoves = body.bonus_moves ?? body.bonusMoves;
+  const rawBonusMoves =
+    body.bonus_moves ?? body.bonusMoves ?? body.bonus_moves_boosters ?? body.bonusMovesBoosters;
   if (rawBonusMoves !== undefined) {
     out.bonus_moves = parseBonusMoves(rawBonusMoves);
   }
 
-  const rawScoreSurge = body.score_surge ?? body.scoreSurge;
+  const rawScoreSurge =
+    body.score_surge ?? body.scoreSurge ?? body.bonus_score_surges ?? body.bonusScoreSurges;
   if (rawScoreSurge !== undefined) {
     out.score_surge = parseScoreSurge(rawScoreSurge);
+  }
+
+  const rawBonusMixers =
+    body.bonus_mixers ?? body.bonusMixers ?? body.candy_mixer ?? body.candyMixer;
+  if (rawBonusMixers !== undefined) {
+    out.bonus_mixers = parseBonusMixers(rawBonusMixers);
   }
 
   const prevDuration = parseOfferDurationHours(
@@ -477,8 +492,15 @@ export function formatProductForSdk(
     sanitizeText(meta.badge, 60) ||
     (discountPercent > 0 ? `${discountPercent}% OFF` : '');
   const ctaLabel = sanitizeText(meta.cta_label ?? meta.ctaLabel, 60);
-  const bonusMoves = parseBonusMoves(meta.bonus_moves ?? meta.bonusMoves);
-  const scoreSurge = parseScoreSurge(meta.score_surge ?? meta.scoreSurge);
+  const bonusMoves = parseBonusMoves(
+    meta.bonus_moves ?? meta.bonusMoves ?? meta.bonus_moves_boosters ?? meta.bonusMovesBoosters
+  );
+  const scoreSurge = parseScoreSurge(
+    meta.score_surge ?? meta.scoreSurge ?? meta.bonus_score_surges ?? meta.bonusScoreSurges
+  );
+  const bonusMixers = parseBonusMixers(
+    meta.bonus_mixers ?? meta.bonusMixers ?? meta.candy_mixer ?? meta.candyMixer
+  );
   const durationHours = parseOfferDurationHours(meta.duration_hours ?? meta.durationHours);
   const expiresAtMs = parseOfferExpiresAtMs(
     meta.expires_at_ms ?? meta.expiresAtMs ?? meta.expires_at ?? meta.expiresAt
@@ -488,6 +510,9 @@ export function formatProductForSdk(
     row.status === 'published' &&
     (row.deletedAt === null || row.deletedAt === undefined) &&
     (expiresAtMs === null || expiresAtMs > nowMs);
+
+  const bonusScoreSurgesNumeric =
+    typeof scoreSurge === 'boolean' ? (scoreSurge ? 1 : 0) : scoreSurge;
 
   return {
     id: row.id,
@@ -502,10 +527,14 @@ export function formatProductForSdk(
     badge,
     cta_label: ctaLabel,
     bonus_moves: bonusMoves,
+    bonus_moves_boosters: bonusMoves,
     score_surge: scoreSurge,
+    bonus_score_surges: bonusScoreSurgesNumeric,
+    bonus_mixers: bonusMixers,
     duration_hours: durationHours,
     expires_at: expiresAtIso,
     expires_at_ms: expiresAtMs,
+    active: isActive,
     is_active: isActive,
     category: row.category,
     price: centsToAmount(row.priceCents),
@@ -557,10 +586,14 @@ export function formatProductForAdmin(
     offerLabel: row.offerLabel || '',
     ctaLabel: sdkShape.cta_label,
     bonusMoves: sdkShape.bonus_moves,
+    bonusMovesBoosters: sdkShape.bonus_moves_boosters,
     scoreSurge: sdkShape.score_surge,
+    bonusScoreSurges: sdkShape.bonus_score_surges,
+    bonusMixers: sdkShape.bonus_mixers,
     durationHours: sdkShape.duration_hours,
     expiresAt: sdkShape.expires_at,
     expiresAtMs: sdkShape.expires_at_ms,
+    active: sdkShape.active,
     isActive: sdkShape.is_active,
     inStock: sdkShape.in_stock,
     isFeatured: Boolean(row.isFeatured),

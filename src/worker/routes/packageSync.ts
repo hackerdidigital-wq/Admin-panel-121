@@ -5,6 +5,7 @@ import {
   appEvents,
   appHeartbeats,
   appModules,
+  appProducts,
   appReleases,
   appRemoteConfigs,
   connectedApps,
@@ -16,32 +17,55 @@ import {
   generateCollectionMigrationSql,
   inspectAppSpecification,
 } from '../../lib/appDiscovery.ts';
-import { formatBrandingForSdk } from '../../lib/appBranding.ts';
+import {
+  extractAppBranding,
+  formatBrandingForSdk,
+  withAppBrandingSettings,
+} from '../../lib/appBranding.ts';
 import {
   DEDICATED_AD_CONTROL_KEY_SET,
   deriveAppNameFromPackage,
   extractAdControls,
+  extractAnnouncementMetaMap,
+  extractAppBannersConfig,
+  extractAppLinksConfig,
+  extractAppPrivacyPolicyConfig,
+  extractAppShareConfig,
   extractAppVersionCode,
   extractConnectionConfig,
+  extractGameFeatureFlags,
   extractHeartbeatDeviceInfo,
+  extractMaintenanceDetailsConfig,
+  extractVersionGateExtraConfig,
   isValidPackageNameFormat,
+  normalizeBannerActionType,
   normalizePackageName,
   parseFlexibleTimestampMs,
   parseVersionCode,
+  removeAnnouncementMetaEntry,
   sanitizeAdControlsPatch,
-  sanitizeBannerUrl,
+  sanitizeHttpsUrl,
   sanitizeRemoteBanner,
   sanitizeRemoteFlags,
   toActiveBinary,
+  validateAndSanitizeBannersPatch,
+  validateAndSanitizeLinksPatch,
+  validateAndSanitizePrivacyPolicyPatch,
+  validateAndSanitizeSharePatch,
   validateFirebaseAppId,
   validateFirebaseProjectId,
   validateFirebaseProjectNumber,
   validateFirebaseStorageBucket,
+  validateHttpsUrlInput,
   withAdControlsSettings,
+  withAnnouncementMetaEntry,
   withConnectionSettings,
   withFirebaseSettings,
+  type AnnouncementExtraMeta,
+  type GameFeatureFlagsConfig,
   type RemoteFlagScalar,
 } from '../../lib/packageSync.ts';
+import { formatProductForSdk, type ProductRowLike } from '../../lib/products.ts';
 import { generateSessionToken, generateUid, sanitizeText } from '../../lib/security.ts';
 import { slugify } from '../../lib/validation.ts';
 import { writeAuditLog } from '../audit.ts';
@@ -57,32 +81,44 @@ import {
 
 export function formatAnnouncementRow(
   row: typeof appAnnouncements.$inferSelect,
-  fallbackPackageName = ''
-): {
-  id: number;
-  appId: number;
-  package_name: string;
-  title: string;
-  body: string;
-  active: 0 | 1;
-  priority: number;
-  action_url: string;
-  expires_at: string | null;
-  created_at: string;
-  updated_at: string;
-} {
+  fallbackPackageName = '',
+  extraMetaMap?: Record<string, AnnouncementExtraMeta>
+) {
+  const meta = extraMetaMap?.[String(row.id)];
+  const rawActionUrl = row.actionUrl || '';
+  const safeActionUrl = sanitizeHttpsUrl(rawActionUrl) || (rawActionUrl.startsWith('https://') ? rawActionUrl : '');
+  const actionType =
+    meta?.actionType ?? (safeActionUrl ? 'URL' : 'NONE');
+  const actionTarget =
+    actionType === 'URL'
+      ? sanitizeHttpsUrl(meta?.actionTarget || safeActionUrl)
+      : meta?.actionTarget || '';
+
   return {
     id: row.id,
+    record_uid: meta?.recordUid || `ann_${row.id}`,
     appId: row.appId,
     package_name: row.packageName || fallbackPackageName,
     title: row.title,
     body: row.body,
+    message: row.body,
     active: row.active === 1 ? 1 : 0,
+    is_active: row.active === 1,
     priority: row.priority,
-    action_url: row.actionUrl || '',
+    badge: meta?.badge || '',
+    ctaText: meta?.ctaText || '',
+    cta_text: meta?.ctaText || '',
+    actionType,
+    action_type: actionType,
+    actionTarget,
+    action_target: actionTarget,
+    action_url: actionType === 'URL' ? actionTarget || safeActionUrl : safeActionUrl,
+    isPinned: Boolean(meta?.isPinned),
+    is_pinned: Boolean(meta?.isPinned),
     expires_at: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
     created_at: new Date(row.createdAt).toISOString(),
     updated_at: new Date(row.updatedAt).toISOString(),
+    updated_at_ms: new Date(row.updatedAt).getTime(),
   };
 }
 
@@ -126,12 +162,31 @@ export function buildRemoteConfigPayload(params: {
   });
 
   const customFlags = sanitizeRemoteFlags(remoteConfig?.flagsJson);
+  const gameFlags = extractGameFeatureFlags(app.settingsJson, adControls, customFlags, flags);
+  Object.assign(scalarFlags, gameFlags);
   for (const [k, v] of Object.entries(customFlags)) {
     scalarFlags[k] = v;
   }
   Object.assign(scalarFlags, adControls);
 
+  const booleanFeatureFlags: Record<string, boolean> = { ...gameFlags };
+  for (const [k, meta] of Object.entries(structuredFlags)) {
+    booleanFeatureFlags[k] = meta.enabled;
+  }
+  for (const [k, val] of Object.entries(customFlags)) {
+    if (typeof val === 'boolean') {
+      booleanFeatureFlags[k] = val;
+    }
+  }
+
   const banner = sanitizeRemoteBanner(remoteConfig?.bannerJson);
+  const banners = extractAppBannersConfig(app.settingsJson, banner);
+  const links = extractAppLinksConfig(app.settingsJson);
+  const share = extractAppShareConfig(app.settingsJson);
+  const privacyPolicy = extractAppPrivacyPolicyConfig(app.settingsJson);
+  const maintDetails = extractMaintenanceDetailsConfig(app.settingsJson);
+  const vgExtra = extractVersionGateExtraConfig(app.settingsJson);
+
   const maintenance = Boolean(app.status === 'maintenance' || remoteConfig?.maintenance);
   const killSwitch = Boolean(remoteConfig?.killSwitch || app.status === 'disconnected');
   const maintenanceMessage =
@@ -157,6 +212,10 @@ export function buildRemoteConfigPayload(params: {
       new Date(latestRelease.createdAt).getTime() >= new Date(app.updatedAt).getTime()
   );
 
+  const latestVersionCode = versionCode;
+  const rawMinCode = vgExtra.min_supported_version_code ?? Math.min(latestVersionCode, 11);
+  const minSupportedVersionCode = Math.max(1, Math.min(rawMinCode, latestVersionCode));
+
   return {
     appId: app.id,
     package_name: canonicalPkg,
@@ -167,20 +226,37 @@ export function buildRemoteConfigPayload(params: {
     maintenance,
     kill_switch: killSwitch,
     maintenance_message: maintenanceMessage,
+    maintenance_title: maintDetails.title,
+    retry_after_seconds: maintDetails.retry_after_seconds,
+    maintenance_details: {
+      is_maintenance: maintenance,
+      title: maintDetails.title,
+      message: maintenanceMessage,
+      retryAfterSeconds: maintDetails.retry_after_seconds,
+    },
     require_sdk_key: requireSdkKey,
     version_gate: {
       current_version: useReleaseGate ? latestRelease!.version : app.currentVersion,
       version_code: versionCode,
+      latest_version_code: latestVersionCode,
       min_supported_version: useReleaseGate
         ? latestRelease!.minSupportedVersion
         : app.minSupportedVersion,
+      min_supported_version_code: minSupportedVersionCode,
       force_update: Boolean(useReleaseGate ? latestRelease!.forceUpdate : app.forceUpdate),
+      updateTitle: vgExtra.updateTitle,
+      updateMessage: vgExtra.updateMessage,
+      storeUrl: vgExtra.storeUrl || links.play_store_url,
     },
     banner,
+    banners,
     ads: {
       enabled: adControls.ads_enabled,
       ...adControls,
     },
+    links,
+    share,
+    privacy_policy: privacyPolicy,
     firebase: {
       configured: Boolean(conn.firebase_project_id || conn.firebase_app_id),
       project_id: conn.firebase_project_id,
@@ -194,7 +270,8 @@ export function buildRemoteConfigPayload(params: {
       require_sdk_key: conn.require_sdk_key,
     },
     flags: scalarFlags,
-    feature_flags: structuredFlags,
+    feature_flags: booleanFeatureFlags,
+    feature_flags_meta: structuredFlags,
     branding: formatBrandingForSdk(
       { ...app, packageName: canonicalPkg },
       origin
@@ -339,6 +416,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     const body = await readJsonBody<{
       package_name?: string;
       packageName?: string;
+      namespace?: string;
       version_name?: string;
       versionName?: string;
       version_code?: number | string;
@@ -346,6 +424,10 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       platform?: string;
       last_seen_at?: number | string;
       lastSeenAt?: number | string;
+      timestamp_ms?: number | string;
+      is_online?: boolean;
+      screen?: string;
+      trigger?: string;
       event?: string;
       status?: string;
       app_name?: string;
@@ -436,17 +518,34 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       }
     }
 
-    const versionName = sanitizeText(body.version_name ?? body.versionName ?? '', 40);
-    const rawVerCode = Number(body.version_code ?? body.versionCode ?? 0);
+    const versionName = sanitizeText(
+      body.version_name ?? body.versionName ?? ctx.request.headers.get('x-app-version-name') ?? '',
+      40
+    );
+    const rawVerCode = Number(
+      body.version_code ?? body.versionCode ?? ctx.request.headers.get('x-app-version-code') ?? 0
+    );
     const versionCode = Number.isFinite(rawVerCode) && rawVerCode >= 0 ? Math.floor(rawVerCode) : 0;
     const rawPlatform = sanitizeText(body.platform || app?.platform || 'android', 30).toLowerCase();
     const platform = VALID_PLATFORMS.includes(rawPlatform as (typeof VALID_PLATFORMS)[number])
       ? rawPlatform
       : 'android';
-    const lastSeenAtMs = parseFlexibleTimestampMs(body.last_seen_at ?? body.lastSeenAt, Date.now());
+    const lastSeenAtMs = parseFlexibleTimestampMs(
+      body.last_seen_at ?? body.lastSeenAt ?? body.timestamp_ms,
+      Date.now()
+    );
     const lastSeenDate = new Date(lastSeenAtMs);
-    const heartbeatStatus = sanitizeText(body.status || 'online', 40) || 'online';
-    const heartbeatEvent = sanitizeText(body.event || 'heartbeat', 80) || 'heartbeat';
+    const heartbeatStatus =
+      body.is_online === false
+        ? 'offline'
+        : sanitizeText(body.status || 'online', 40) || 'online';
+    const heartbeatEvent = sanitizeText(body.event || body.trigger || 'heartbeat', 80) || 'heartbeat';
+    const clientNamespace = sanitizeText(
+      body.namespace || ctx.request.headers.get('x-aegis-namespace') || '',
+      100
+    );
+    const clientScreen = sanitizeText(body.screen, 80);
+    const clientTrigger = sanitizeText(body.trigger, 80);
     const payloadObj =
       body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
         ? body.payload
@@ -606,6 +705,19 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     if (topManufacturer && !mergedPayload.manufacturer) {
       mergedPayload.manufacturer = topManufacturer;
     }
+    if (clientNamespace) mergedPayload.namespace = clientNamespace;
+    if (clientScreen) mergedPayload.screen = clientScreen;
+    if (clientTrigger) mergedPayload.trigger = clientTrigger;
+    if (typeof body.is_online === 'boolean') mergedPayload.is_online = body.is_online;
+    if (body.firebase_project_id ?? body.firebaseProjectId) {
+      mergedPayload.firebase_project_id = sanitizeText(
+        body.firebase_project_id ?? body.firebaseProjectId,
+        80
+      );
+    }
+    if (body.firebase_app_id ?? body.firebaseAppId) {
+      mergedPayload.firebase_app_id = sanitizeText(body.firebase_app_id ?? body.firebaseAppId, 120);
+    }
     const cleanUa = sanitizeText(ctx.userAgent, 250);
     const deviceInfo = extractHeartbeatDeviceInfo(mergedPayload, cleanUa);
 
@@ -689,11 +801,15 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
           id: hb.id,
           appId: hb.appId,
           package_name: hb.packageName,
+          namespace: clientNamespace || app.backendNamespace || '',
           version_name: hb.versionName,
           version_code: hb.versionCode,
           platform: hb.platform,
           status: hb.status,
           event: hb.event,
+          screen: clientScreen || '',
+          trigger: clientTrigger || '',
+          is_online: typeof body.is_online === 'boolean' ? body.is_online : hb.status !== 'offline',
           device_model: deviceInfo.device_model,
           os_version: deviceInfo.os_version,
           user_agent: cleanUa,
@@ -739,14 +855,18 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         ? rows.filter((r) => !r.expiresAt || new Date(r.expiresAt).getTime() > nowMs)
         : rows;
 
-    const items = filteredRows.map((row) => formatAnnouncementRow(row, packageName));
+    const annMetaMap = extractAnnouncementMetaMap(app.settingsJson);
+    const items = filteredRows.map((row) => formatAnnouncementRow(row, packageName, annMetaMap));
 
     return jsonResponse({
+      ok: true,
       package_name: packageName,
       app_uid: app.appUid,
       active_filter: activeFilter,
       count: items.length,
       announcements: items,
+      records: items,
+      synced_at: new Date().toISOString(),
     });
   });
 
@@ -794,7 +914,132 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
   });
 
   // =========================================================================
-  // ADMIN PANEL CRUD: Announcements, Remote Config, Heartbeats per App
+  // ADMIN PANEL -> APP: Privacy Policy & Combined Bootstrap Snapshot
+  // =========================================================================
+  router.get('/api/v1/sdk/privacy-policy', async (ctx: WorkerContext) => {
+    const resolved = await resolveSdkAppForPackageRead(ctx);
+    if (!resolved.ok) return resolved.response;
+    const { app, packageName } = resolved;
+
+    const privacyPolicy = extractAppPrivacyPolicyConfig(app.settingsJson);
+    return jsonResponse({
+      ok: true,
+      package_name: packageName,
+      app_uid: app.appUid,
+      ...privacyPolicy,
+      data: privacyPolicy,
+      privacy_policy: privacyPolicy,
+      synced_at: new Date().toISOString(),
+    });
+  });
+
+  router.get('/api/v1/sdk/bootstrap', async (ctx: WorkerContext) => {
+    const resolved = await resolveSdkAppForPackageRead(ctx);
+    if (!resolved.ok) return resolved.response;
+    const { app, packageName } = resolved;
+    const nowMs = Date.now();
+    const origin = new URL(ctx.request.url).origin;
+
+    const [remoteRows, flagRows, releaseRows, productRows, announcementRows] = await Promise.all([
+      ctx.db.select().from(appRemoteConfigs).where(eq(appRemoteConfigs.appId, app.id)).limit(1),
+      ctx.db
+        .select({
+          key: featureFlags.key,
+          isEnabled: featureFlags.isEnabled,
+          rolloutPercentage: featureFlags.rolloutPercentage,
+          appId: featureFlags.appId,
+        })
+        .from(featureFlags)
+        .where(sql`(${featureFlags.appId} = ${app.id} OR ${featureFlags.appId} IS NULL)`),
+      ctx.db
+        .select()
+        .from(appReleases)
+        .where(and(eq(appReleases.appId, app.id), eq(appReleases.status, 'active')))
+        .orderBy(desc(appReleases.createdAt))
+        .limit(1),
+      ctx.db
+        .select()
+        .from(appProducts)
+        .where(
+          and(
+            eq(appProducts.appId, app.id),
+            eq(appProducts.status, 'published'),
+            sql`${appProducts.deletedAt} IS NULL`
+          )
+        )
+        .orderBy(desc(appProducts.isFeatured), appProducts.sortOrder, desc(appProducts.updatedAt))
+        .limit(200),
+      ctx.db
+        .select()
+        .from(appAnnouncements)
+        .where(
+          and(
+            eq(appAnnouncements.appId, app.id),
+            eq(appAnnouncements.active, 1),
+            sql`(${appAnnouncements.expiresAt} IS NULL OR ${appAnnouncements.expiresAt} > ${nowMs})`
+          )
+        )
+        .orderBy(desc(appAnnouncements.priority), desc(appAnnouncements.createdAt))
+        .limit(30),
+    ]);
+
+    const appWithPkg = { ...app, packageName: packageName || app.packageName };
+    const remoteConfig = buildRemoteConfigPayload({
+      app: appWithPkg,
+      remoteConfig: remoteRows[0] ?? null,
+      flags: flagRows,
+      latestRelease: releaseRows[0] ?? null,
+      origin,
+    });
+    const branding = formatBrandingForSdk(appWithPkg, origin);
+    const annMetaMap = extractAnnouncementMetaMap(app.settingsJson);
+    const announcements = announcementRows.map((a) => formatAnnouncementRow(a, packageName, annMetaMap));
+    const products = productRows.map((r) =>
+      formatProductForSdk(
+        {
+          ...r,
+          metadata:
+            r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata)
+              ? r.metadata
+              : {},
+          galleryUrls: Array.isArray(r.galleryUrls) ? r.galleryUrls : [],
+          isFeatured: Boolean(r.isFeatured),
+        } as unknown as ProductRowLike,
+        origin,
+        packageName,
+        nowMs
+      )
+    );
+    const offers = products.filter(
+      (p) =>
+        p.item_type === 'offer' ||
+        p.is_on_sale ||
+        (p.duration_hours !== null && p.duration_hours > 0)
+    );
+    const featuredOffer =
+      offers.find((o) => o.is_active && o.is_featured) ?? offers.find((o) => o.is_active) ?? null;
+
+    return jsonResponse({
+      ok: true,
+      app_uid: app.appUid,
+      package_name: packageName,
+      remote_config: remoteConfig,
+      branding,
+      privacy_policy: remoteConfig.privacy_policy,
+      announcements,
+      store: {
+        count: products.length,
+        featured_offer_id: featuredOffer ? featuredOffer.id : null,
+        products,
+        offers,
+        packages: products.filter((p) => p.item_type === 'package'),
+      },
+      synced_at: new Date().toISOString(),
+    });
+  });
+
+  // =========================================================================
+  // ADMIN PANEL CRUD: Announcements, Remote Config, Privacy Policy, Heartbeats
   // =========================================================================
   router.get('/api/apps/:id/announcements', async (ctx: WorkerContext) => {
     const appId = Number(ctx.params.id);
@@ -816,9 +1061,10 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       .orderBy(desc(appAnnouncements.priority), desc(appAnnouncements.createdAt));
 
     const pkg = app.packageName || app.packageOrDomain;
+    const annMetaMap = extractAnnouncementMetaMap(app.settingsJson);
     return jsonResponse({
       package_name: pkg,
-      data: rows.map((r) => formatAnnouncementRow(r, pkg)),
+      data: rows.map((r) => formatAnnouncementRow(r, pkg, annMetaMap)),
     });
   });
 
@@ -842,6 +1088,15 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       priority?: number | string;
       action_url?: string;
       actionUrl?: string;
+      badge?: string;
+      ctaText?: string;
+      cta_text?: string;
+      actionType?: string;
+      action_type?: string;
+      actionTarget?: string;
+      action_target?: string;
+      isPinned?: boolean;
+      is_pinned?: boolean;
       expires_at?: string | number | null;
       expiresAt?: string | number | null;
     }>(ctx.request);
@@ -852,12 +1107,31 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       return errorResponse(400, 'Announcement title and body are required.');
     }
 
+    const rawUrlCandidate = body.action_url ?? body.actionUrl;
+    const actionUrlCheck =
+      rawUrlCandidate !== undefined ? validateHttpsUrlInput(rawUrlCandidate, 'Announcement Action URL') : { value: '' };
+    if (actionUrlCheck.error) {
+      return errorResponse(400, actionUrlCheck.error);
+    }
+
+    const actionType = normalizeBannerActionType(
+      body.actionType ?? body.action_type,
+      actionUrlCheck.value ? 'URL' : 'NONE'
+    );
+    const rawTarget = sanitizeText(body.actionTarget ?? body.action_target, 600);
+    let actionTarget = rawTarget;
+    if (actionType === 'URL' && rawTarget) {
+      const targetCheck = validateHttpsUrlInput(rawTarget, 'Announcement actionTarget URL');
+      if (targetCheck.error) return errorResponse(400, targetCheck.error);
+      actionTarget = targetCheck.value;
+    }
+
     const active = toActiveBinary(body.active, 1);
     const rawPriority = Number(body.priority ?? 0);
     const priority = Number.isFinite(rawPriority)
       ? Math.max(-999, Math.min(999, Math.round(rawPriority)))
       : 0;
-    const actionUrl = sanitizeBannerUrl(body.action_url ?? body.actionUrl);
+    const actionUrl = actionUrlCheck.value || (actionType === 'URL' ? actionTarget : '');
     const rawExp = body.expires_at ?? body.expiresAt;
     const expiresAt =
       rawExp !== undefined && rawExp !== null && String(rawExp).trim() !== ''
@@ -881,6 +1155,20 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       })
       .returning();
 
+    const nextSettings = withAnnouncementMetaEntry(app.settingsJson, inserted[0].id, {
+      recordUid: `ann_${inserted[0].id}`,
+      badge: sanitizeText(body.badge, 40),
+      ctaText: sanitizeText(body.ctaText ?? body.cta_text, 40),
+      actionType,
+      actionTarget: actionType === 'URL' ? actionTarget || actionUrl : actionTarget,
+      isPinned: Boolean(body.isPinned ?? body.is_pinned),
+    });
+    await ctx.db
+      .update(connectedApps)
+      .set({ settingsJson: nextSettings, updatedAt: new Date() })
+      .where(eq(connectedApps.id, appId))
+      .catch(() => {});
+
     await writeAuditLog(ctx.db, {
       actorId: ctx.adminUser!.id,
       actorEmail: ctx.adminUser!.email,
@@ -893,7 +1181,11 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       userAgent: ctx.userAgent,
     });
 
-    const formatted = formatAnnouncementRow(inserted[0], pkg);
+    const formatted = formatAnnouncementRow(
+      inserted[0],
+      pkg,
+      extractAnnouncementMetaMap(nextSettings)
+    );
     if (active === 1) {
       await dispatchWebhooksForEvent(ctx, appId, 'app.announcement_published', formatted, app.appUid);
     }
@@ -928,9 +1220,51 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       priority?: number | string;
       action_url?: string;
       actionUrl?: string;
+      badge?: string;
+      ctaText?: string;
+      cta_text?: string;
+      actionType?: string;
+      action_type?: string;
+      actionTarget?: string;
+      action_target?: string;
+      isPinned?: boolean;
+      is_pinned?: boolean;
       expires_at?: string | number | null;
       expiresAt?: string | number | null;
     }>(ctx.request);
+
+    const existingMetaMap = extractAnnouncementMetaMap(app.settingsJson);
+    const prevMeta = existingMetaMap[String(annId)];
+
+    let nextActionUrl = existing.actionUrl;
+    if (body.action_url !== undefined || body.actionUrl !== undefined) {
+      const check = validateHttpsUrlInput(
+        body.action_url ?? body.actionUrl,
+        'Announcement Action URL'
+      );
+      if (check.error) return errorResponse(400, check.error);
+      nextActionUrl = check.value;
+    }
+
+    const nextActionType =
+      body.actionType !== undefined || body.action_type !== undefined
+        ? normalizeBannerActionType(body.actionType ?? body.action_type, 'NONE')
+        : prevMeta?.actionType ?? (nextActionUrl ? 'URL' : 'NONE');
+
+    let nextActionTarget = prevMeta?.actionTarget ?? '';
+    if (body.actionTarget !== undefined || body.action_target !== undefined) {
+      const rawT = sanitizeText(body.actionTarget ?? body.action_target, 600);
+      if (nextActionType === 'URL' && rawT) {
+        const targetCheck = validateHttpsUrlInput(rawT, 'Announcement actionTarget URL');
+        if (targetCheck.error) return errorResponse(400, targetCheck.error);
+        nextActionTarget = targetCheck.value;
+      } else {
+        nextActionTarget = rawT;
+      }
+    }
+    if (nextActionType === 'URL' && !nextActionUrl && nextActionTarget) {
+      nextActionUrl = nextActionTarget;
+    }
 
     const nextTitle =
       body.title !== undefined ? sanitizeText(body.title, 160) || existing.title : existing.title;
@@ -942,10 +1276,6 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     const nextPriority = Number.isFinite(rawPriority)
       ? Math.max(-999, Math.min(999, Math.round(rawPriority)))
       : existing.priority;
-    const nextActionUrl =
-      body.action_url !== undefined || body.actionUrl !== undefined
-        ? sanitizeBannerUrl(body.action_url ?? body.actionUrl)
-        : existing.actionUrl;
     const rawExp = body.expires_at ?? body.expiresAt;
     const nextExpiresAt =
       body.expires_at !== undefined || body.expiresAt !== undefined
@@ -971,6 +1301,25 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       .where(and(eq(appAnnouncements.id, annId), eq(appAnnouncements.appId, appId)))
       .returning();
 
+    const nextSettings = withAnnouncementMetaEntry(app.settingsJson, annId, {
+      badge: body.badge !== undefined ? sanitizeText(body.badge, 40) : prevMeta?.badge ?? '',
+      ctaText:
+        body.ctaText !== undefined || body.cta_text !== undefined
+          ? sanitizeText(body.ctaText ?? body.cta_text, 40)
+          : prevMeta?.ctaText ?? '',
+      actionType: nextActionType,
+      actionTarget: nextActionType === 'URL' ? nextActionTarget || nextActionUrl : nextActionTarget,
+      isPinned:
+        body.isPinned !== undefined || body.is_pinned !== undefined
+          ? Boolean(body.isPinned ?? body.is_pinned)
+          : prevMeta?.isPinned ?? false,
+    });
+    await ctx.db
+      .update(connectedApps)
+      .set({ settingsJson: nextSettings, updatedAt: new Date() })
+      .where(eq(connectedApps.id, appId))
+      .catch(() => {});
+
     await writeAuditLog(ctx.db, {
       actorId: ctx.adminUser!.id,
       actorEmail: ctx.adminUser!.email,
@@ -983,7 +1332,13 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       userAgent: ctx.userAgent,
     });
 
-    return jsonResponse({ announcement: formatAnnouncementRow(updated[0], pkg) });
+    return jsonResponse({
+      announcement: formatAnnouncementRow(
+        updated[0],
+        pkg,
+        extractAnnouncementMetaMap(nextSettings)
+      ),
+    });
   });
 
   router.delete('/api/apps/:id/announcements/:annId', async (ctx: WorkerContext) => {
@@ -999,6 +1354,18 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
 
     if (!deleted[0]) {
       return errorResponse(404, 'Announcement not found for this application.');
+    }
+
+    const appRows = await ctx.db.select().from(connectedApps).where(eq(connectedApps.id, appId)).limit(1);
+    if (appRows[0]) {
+      await ctx.db
+        .update(connectedApps)
+        .set({
+          settingsJson: removeAnnouncementMetaEntry(appRows[0].settingsJson, annId),
+          updatedAt: new Date(),
+        })
+        .where(eq(connectedApps.id, appId))
+        .catch(() => {});
     }
 
     await writeAuditLog(ctx.db, {
@@ -1166,6 +1533,20 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     });
     const nextAdControls = sanitizeAdControlsPatch(body, currentAdControls);
 
+    // Strict HTTPS validation & sanitization for Banner CTA URL, Links, Share, Privacy Policy & Version Gate
+    if (body.banner !== undefined) {
+      const bObj =
+        body.banner && typeof body.banner === 'object' && !Array.isArray(body.banner)
+          ? (body.banner as Record<string, unknown>)
+          : {};
+      const ctaCheck = validateHttpsUrlInput(bObj.cta_url ?? bObj.ctaUrl, 'Banner CTA URL');
+      if (ctaCheck.error) return errorResponse(400, ctaCheck.error);
+      if (bObj.actionTarget !== undefined && String(bObj.actionType || '').toUpperCase() === 'URL') {
+        const tCheck = validateHttpsUrlInput(bObj.actionTarget, 'Banner actionTarget URL');
+        if (tCheck.error) return errorResponse(400, tCheck.error);
+      }
+    }
+
     const nextBanner =
       body.banner !== undefined
         ? sanitizeRemoteBanner(body.banner)
@@ -1179,6 +1560,139 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       if (!DEDICATED_AD_CONTROL_KEY_SET.has(k)) {
         nextFlags[k] = v;
       }
+    }
+
+    let currentSettings = { ...((app.settingsJson as Record<string, unknown>) || {}) };
+
+    // Links validation + update
+    const currentLinks = extractAppLinksConfig(currentSettings);
+    const incomingLinksRaw = body.links;
+    if (incomingLinksRaw !== undefined) {
+      const linksCheck = validateAndSanitizeLinksPatch(incomingLinksRaw, currentLinks);
+      if (linksCheck.error) return errorResponse(400, linksCheck.error);
+      currentSettings.linksConfig = linksCheck.value;
+      // Keep branding.links synced
+      const existingBranding = extractAppBranding(currentSettings);
+      currentSettings = withAppBrandingSettings(currentSettings, {
+        ...existingBranding,
+        playStoreUrl: linksCheck.value.play_store_url || existingBranding.playStoreUrl,
+        privacyPolicyUrl:
+          linksCheck.value.privacy_policy_url || existingBranding.privacyPolicyUrl,
+        termsUrl: linksCheck.value.terms_url || existingBranding.termsUrl,
+        websiteUrl: linksCheck.value.website_url || existingBranding.websiteUrl,
+        supportEmail: linksCheck.value.support_email || existingBranding.supportEmail,
+      });
+    }
+
+    // Share config validation + update
+    const currentShare = extractAppShareConfig(currentSettings);
+    if (body.share !== undefined) {
+      const shareCheck = validateAndSanitizeSharePatch(body.share, currentShare);
+      if (shareCheck.error) return errorResponse(400, shareCheck.error);
+      currentSettings.shareConfig = shareCheck.value;
+    }
+
+    // Privacy policy config validation + update
+    const currentPrivacy = extractAppPrivacyPolicyConfig(currentSettings);
+    const rawPolicy = body.privacy_policy ?? body.privacyPolicy;
+    if (rawPolicy !== undefined) {
+      const ppCheck = validateAndSanitizePrivacyPolicyPatch(rawPolicy, currentPrivacy);
+      if (ppCheck.error) return errorResponse(400, ppCheck.error);
+      currentSettings.privacyPolicyConfig = ppCheck.value;
+    }
+
+    // Multi-banners array update
+    if (body.banners !== undefined) {
+      const bannersCheck = validateAndSanitizeBannersPatch(body.banners);
+      if (bannersCheck.error) return errorResponse(400, bannersCheck.error);
+      currentSettings.bannersConfig = bannersCheck.value;
+    }
+
+    // Maintenance details update
+    if (
+      body.maintenance_details !== undefined ||
+      body.maintenance_title !== undefined ||
+      body.retry_after_seconds !== undefined
+    ) {
+      const mdRaw =
+        body.maintenance_details && typeof body.maintenance_details === 'object'
+          ? (body.maintenance_details as Record<string, unknown>)
+          : {};
+      const prevMd = extractMaintenanceDetailsConfig(currentSettings);
+      const retryNum = Number(
+        mdRaw.retryAfterSeconds ?? mdRaw.retry_after_seconds ?? body.retry_after_seconds
+      );
+      currentSettings.maintenanceDetails = {
+        title:
+          sanitizeText(mdRaw.title ?? body.maintenance_title, 120) || prevMd.title,
+        retry_after_seconds:
+          Number.isFinite(retryNum) && retryNum > 0
+            ? Math.max(10, Math.min(86_400, Math.round(retryNum)))
+            : prevMd.retry_after_seconds,
+      };
+    }
+
+    // Version gate metadata update
+    const vgRaw =
+      body.version_gate && typeof body.version_gate === 'object'
+        ? (body.version_gate as Record<string, unknown>)
+        : {};
+    if (body.version_gate !== undefined || body.min_supported_version_code !== undefined) {
+      const prevVg = extractVersionGateExtraConfig(currentSettings);
+      const rawStoreUrl = vgRaw.storeUrl ?? vgRaw.store_url ?? body.store_url;
+      if (rawStoreUrl !== undefined) {
+        const storeUrlCheck = validateHttpsUrlInput(rawStoreUrl, 'Version Gate Store URL');
+        if (storeUrlCheck.error) return errorResponse(400, storeUrlCheck.error);
+        prevVg.storeUrl = storeUrlCheck.value;
+      }
+      const rawMinCode =
+        vgRaw.min_supported_version_code ??
+        vgRaw.minSupportedVersionCode ??
+        body.min_supported_version_code;
+      if (rawMinCode !== undefined) {
+        prevVg.min_supported_version_code =
+          rawMinCode === null || rawMinCode === '' ? null : parseVersionCode(rawMinCode, 1);
+      }
+      if (vgRaw.updateTitle !== undefined || vgRaw.update_title !== undefined) {
+        prevVg.updateTitle =
+          sanitizeText(vgRaw.updateTitle ?? vgRaw.update_title, 120) || prevVg.updateTitle;
+      }
+      if (vgRaw.updateMessage !== undefined || vgRaw.update_message !== undefined) {
+        prevVg.updateMessage =
+          sanitizeText(vgRaw.updateMessage ?? vgRaw.update_message, 400) || prevVg.updateMessage;
+      }
+      currentSettings.versionGate = prevVg;
+    }
+
+    // Game feature flags persistence
+    const rawGameFlags =
+      (body.feature_flags && typeof body.feature_flags === 'object' && !Array.isArray(body.feature_flags)
+        ? (body.feature_flags as Record<string, unknown>)
+        : null) ||
+      (body.game_feature_flags &&
+      typeof body.game_feature_flags === 'object' &&
+      !Array.isArray(body.game_feature_flags)
+        ? (body.game_feature_flags as Record<string, unknown>)
+        : null);
+    if (rawGameFlags) {
+      const prevGame = (currentSettings.gameFeatureFlags as Record<string, unknown>) || {};
+      const gameKeys: Array<keyof GameFeatureFlagsConfig> = [
+        'share_reward_enabled',
+        'hints_enabled',
+        'shuffle_enabled',
+        'daily_bonus_enabled',
+        'live_banners_enabled',
+        'online_prompt_enabled',
+        'streak_multiplier_enabled',
+        'early_finish_allowed',
+      ];
+      const nextGame: Record<string, boolean> = { ...(prevGame as Record<string, boolean>) };
+      for (const gk of gameKeys) {
+        if (rawGameFlags[gk] !== undefined) {
+          nextGame[gk] = Boolean(rawGameFlags[gk]);
+        }
+      }
+      currentSettings.gameFeatureFlags = nextGame;
     }
 
     const pkg = app.packageName || app.packageOrDomain || '';
@@ -1212,8 +1726,6 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       })
       .returning();
 
-    // Synchronize connected_apps status, version, ad controls & optional Firebase metadata cleanly
-    let currentSettings = { ...((app.settingsJson as Record<string, unknown>) || {}) };
     if (body.require_sdk_key !== undefined || body.requireSdkKey !== undefined) {
       currentSettings.requireSdkKeyForPackageSync = Boolean(
         body.require_sdk_key ?? body.requireSdkKey
@@ -1245,11 +1757,13 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     const nextCurrentVersion =
       sanitizeText(body.current_version ?? body.currentVersion, 40) || app.currentVersion;
     const nextMinVersion =
-      sanitizeText(body.min_supported_version ?? body.minSupportedVersion, 40) ||
-      app.minSupportedVersion;
+      sanitizeText(
+        body.min_supported_version ?? body.minSupportedVersion ?? vgRaw.min_supported_version,
+        40
+      ) || app.minSupportedVersion;
     const nextForceUpdate =
-      typeof (body.force_update ?? body.forceUpdate) === 'boolean'
-        ? Boolean(body.force_update ?? body.forceUpdate)
+      typeof (body.force_update ?? body.forceUpdate ?? vgRaw.force_update) === 'boolean'
+        ? Boolean(body.force_update ?? body.forceUpdate ?? vgRaw.force_update)
         : app.forceUpdate;
 
     const updatedAppRows = await ctx.db
@@ -1319,6 +1833,45 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     await dispatchWebhooksForEvent(ctx, appId, 'app.remote_config_updated', payload, app.appUid);
 
     return jsonResponse({ remoteConfig: payload });
+  });
+
+  router.put('/api/apps/:id/privacy-policy', async (ctx: WorkerContext) => {
+    const appId = Number(ctx.params.id);
+    const permFail = await requireAppAccess(ctx, appId, 'apps.manage');
+    if (permFail) return permFail;
+
+    const appRows = await ctx.db
+      .select()
+      .from(connectedApps)
+      .where(eq(connectedApps.id, appId))
+      .limit(1);
+    const app = appRows[0];
+    if (!app) return errorResponse(404, 'Connected app not found.');
+
+    const body = await readJsonBody<Record<string, unknown>>(ctx.request);
+    const currentPrivacy = extractAppPrivacyPolicyConfig(app.settingsJson);
+    const check = validateAndSanitizePrivacyPolicyPatch(
+      body.privacy_policy ?? body.privacyPolicy ?? body,
+      currentPrivacy
+    );
+    if (check.error) return errorResponse(400, check.error);
+
+    const nextSettings = {
+      ...((app.settingsJson as Record<string, unknown>) || {}),
+      privacyPolicyConfig: check.value,
+    };
+    const now = new Date();
+    await ctx.db
+      .update(connectedApps)
+      .set({ settingsJson: nextSettings, updatedAt: now })
+      .where(eq(connectedApps.id, appId));
+    await ctx.db
+      .update(appRemoteConfigs)
+      .set({ updatedAt: now })
+      .where(eq(appRemoteConfigs.appId, appId))
+      .catch(() => {});
+
+    return jsonResponse({ ok: true, privacy_policy: check.value });
   });
 
   router.get('/api/apps/:id/heartbeats', async (ctx: WorkerContext) => {

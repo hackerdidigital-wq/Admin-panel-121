@@ -449,3 +449,76 @@ test('End-to-End Admin Branding (Name, Logo, Home Photo, Splash Screen, Light/Da
     close();
   }
 });
+
+test('appBranding supports #AARRGGBB colors, headline/subheadline/badge_text, data wrapper, and rejects insecure http:// URLs', async () => {
+  assert.equal(sanitizeHexColor('#CC1E1B4B', '#000000'), '#cc1e1b4b');
+
+  const { env, close } = createTestEnv();
+  try {
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    const cookie = extractCookieValue(setupRes);
+
+    const createApp = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Candy Mind Match',
+        package_name: 'com.cyberking.candymindmatch',
+        platform: 'android',
+      },
+    });
+    const { app } = (await createApp.json()) as { app: { id: number } };
+
+    // Reject insecure http:// URL with 400
+    const badBrand = await apiCall(env, 'PUT', `/api/apps/${app.id}/branding`, {
+      cookie,
+      body: {
+        privacyPolicyUrl: 'http://insecure.example.com/privacy',
+      },
+    });
+    assert.equal(badBrand.status, 400);
+
+    // Save #AARRGGBB + headline/subheadline/badgeText
+    const okBrand = await apiCall(env, 'PUT', `/api/apps/${app.id}/branding`, {
+      cookie,
+      body: {
+        appName: 'Candy Mind Match',
+        headline: 'Sweet Rewards Season',
+        subheadline: 'Match 3 candies to unlock coins',
+        badgeText: 'SEASON 2',
+        primaryColor: '#FFEC4899',
+        accentColor: '#CC10B981',
+      },
+    });
+    assert.equal(okBrand.status, 200);
+
+    const sdkRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/branding?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(sdkRes.status, 200);
+    const sdkJson = (await sdkRes.json()) as {
+      headline: string;
+      subheadline: string;
+      badge_text: string;
+      primary_color: string;
+      accent_color: string;
+      primary_color_hex: string;
+      accent_color_hex: string;
+      data: { headline: string; badge_text: string; primary_color: string };
+    };
+    assert.equal(sdkJson.headline, 'Sweet Rewards Season');
+    assert.equal(sdkJson.subheadline, 'Match 3 candies to unlock coins');
+    assert.equal(sdkJson.badge_text, 'SEASON 2');
+    assert.equal(sdkJson.primary_color, '#ffec4899');
+    assert.equal(sdkJson.accent_color, '#cc10b981');
+    assert.equal(sdkJson.primary_color_hex, '#ffec4899');
+    assert.equal(sdkJson.data.headline, 'Sweet Rewards Season');
+    assert.equal(sdkJson.data.badge_text, 'SEASON 2');
+    assert.equal(sdkJson.data.primary_color, '#ffec4899');
+  } finally {
+    close();
+  }
+});

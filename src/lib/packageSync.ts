@@ -4,12 +4,30 @@ const PACKAGE_NAME_REGEX = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_-]+)+$/;
 const RESERVED_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface RemoteBannerConfig {
+  id?: string;
   enabled: boolean;
   title: string;
   message: string;
+  badge?: string;
   cta_label: string;
   cta_url: string;
   image_url: string;
+  actionType?: RemoteBannerActionType;
+  actionTarget?: string;
+  priority?: number;
+}
+
+export type RemoteBannerActionType = 'PLAY' | 'LEVELS' | 'RULES' | 'URL' | 'NONE';
+export const VALID_BANNER_ACTION_TYPES = ['PLAY', 'LEVELS', 'RULES', 'URL', 'NONE'] as const;
+
+export function normalizeBannerActionType(
+  raw: unknown,
+  fallback: RemoteBannerActionType = 'NONE'
+): RemoteBannerActionType {
+  const s = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  return (VALID_BANNER_ACTION_TYPES as readonly string[]).includes(s)
+    ? (s as RemoteBannerActionType)
+    : fallback;
 }
 
 export function normalizePackageName(raw: unknown): string {
@@ -119,20 +137,65 @@ export function sanitizeBannerUrl(raw: unknown): string {
       return parsed.toString();
     }
   } catch {
-    // Allow relative or deep link scheme only for non-javascript schemes? Restrict to http(s) or empty
+    // Reject non-HTTP(S) schemes
   }
   return '';
 }
 
+export function sanitizeHttpsUrl(raw: unknown): string {
+  const cleaned = sanitizeText(raw, 600);
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'https:' && parsed.hostname) {
+      return parsed.toString();
+    }
+  } catch {
+    // Strictly require valid https:// URL
+  }
+  return '';
+}
+
+export function validateHttpsUrlInput(
+  raw: unknown,
+  fieldLabel = 'URL'
+): { value: string; error?: string } {
+  if (raw === undefined || raw === null) return { value: '' };
+  const cleaned = sanitizeText(raw, 600);
+  if (!cleaned) return { value: '' };
+  const safe = sanitizeHttpsUrl(cleaned);
+  if (!safe) {
+    return {
+      value: '',
+      error: `${fieldLabel} must be a valid https:// URL (insecure http:// or javascript: URLs are not allowed).`,
+    };
+  }
+  return { value: safe };
+}
+
 export function sanitizeRemoteBanner(raw: unknown): RemoteBannerConfig {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const ctaUrl = sanitizeHttpsUrl(r.cta_url ?? r.ctaUrl);
+  const rawActionType = normalizeBannerActionType(
+    r.actionType ?? r.action_type,
+    ctaUrl ? 'URL' : 'NONE'
+  );
+  const rawTarget = sanitizeText(r.actionTarget ?? r.action_target, 600);
+  const actionTarget =
+    rawActionType === 'URL' ? sanitizeHttpsUrl(rawTarget || ctaUrl) : rawTarget;
+  const rawPriority = Number(r.priority ?? 0);
   return {
-    enabled: Boolean(r.enabled),
+    id: sanitizeText(r.id, 60) || undefined,
+    enabled: Boolean(r.enabled ?? r.isActive ?? r.is_active),
     title: sanitizeText(r.title, 120),
-    message: sanitizeText(r.message, 500),
-    cta_label: sanitizeText(r.cta_label ?? r.ctaLabel, 40),
-    cta_url: sanitizeBannerUrl(r.cta_url ?? r.ctaUrl),
+    message: sanitizeText(r.message ?? r.subtitle, 500),
+    badge: sanitizeText(r.badge, 40) || undefined,
+    cta_label: sanitizeText(r.cta_label ?? r.ctaLabel ?? r.ctaText ?? r.cta_text, 40),
+    cta_url: ctaUrl,
     image_url: sanitizeBannerUrl(r.image_url ?? r.imageUrl),
+    actionType: rawActionType,
+    actionTarget,
+    priority: Number.isFinite(rawPriority) ? Math.max(-999, Math.min(999, Math.round(rawPriority))) : 0,
   };
 }
 
@@ -740,16 +803,19 @@ export interface AppAdControlsConfig {
   banner_ads_enabled: boolean;
   interstitial_ads_enabled: boolean;
   rewarded_ads_enabled: boolean;
+  use_test_ads: boolean;
   admob_app_id: string;
   banner_ad_unit_id: string;
   interstitial_ad_unit_id: string;
   rewarded_ad_unit_id: string;
+  interstitial_interval: number;
   periodic_ad_interval_seconds: number;
   ad_on_three_stars_enabled: boolean;
   ad_on_level_unlock_enabled: boolean;
   show_banner_on_home: boolean;
   show_banner_on_map: boolean;
   show_banner_on_game: boolean;
+  daily_bonus_enabled: boolean;
 }
 
 export const DEDICATED_AD_CONTROL_KEYS = [
@@ -757,16 +823,19 @@ export const DEDICATED_AD_CONTROL_KEYS = [
   'banner_ads_enabled',
   'interstitial_ads_enabled',
   'rewarded_ads_enabled',
+  'use_test_ads',
   'admob_app_id',
   'banner_ad_unit_id',
   'interstitial_ad_unit_id',
   'rewarded_ad_unit_id',
+  'interstitial_interval',
   'periodic_ad_interval_seconds',
   'ad_on_three_stars_enabled',
   'ad_on_level_unlock_enabled',
   'show_banner_on_home',
   'show_banner_on_map',
   'show_banner_on_game',
+  'daily_bonus_enabled',
 ] as const;
 
 export const DEDICATED_AD_CONTROL_KEY_SET = new Set<string>(DEDICATED_AD_CONTROL_KEYS);
@@ -787,6 +856,15 @@ export function clampPeriodicAdIntervalSeconds(raw: unknown, fallback = 180): nu
   const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
   if (!Number.isFinite(num)) return safeFallback;
   return Math.max(120, Math.min(300, Math.round(num)));
+}
+
+export function clampInterstitialInterval(raw: unknown, fallback = 3): number {
+  const safeFallback =
+    Number.isFinite(fallback) ? Math.max(1, Math.min(10, Math.round(fallback))) : 3;
+  if (raw === undefined || raw === null || raw === '') return safeFallback;
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num)) return safeFallback;
+  return Math.max(1, Math.min(10, Math.round(num)));
 }
 
 function parseOptionalBoolFlag(raw: unknown): boolean | undefined {
@@ -842,6 +920,7 @@ export function extractAdControls(
     banner_ads_enabled: pickBool('banner_ads_enabled', 'bannerAdsEnabled', true),
     interstitial_ads_enabled: pickBool('interstitial_ads_enabled', 'interstitialAdsEnabled', true),
     rewarded_ads_enabled: pickBool('rewarded_ads_enabled', 'rewardedAdsEnabled', true),
+    use_test_ads: pickBool('use_test_ads', 'useTestAds', false),
     admob_app_id: admobAppId,
     banner_ad_unit_id: sanitizeAdUnitId(
       stored.banner_ad_unit_id ?? stored.bannerAdUnitId ?? flagsRec.banner_ad_unit_id
@@ -851,6 +930,10 @@ export function extractAdControls(
     ),
     rewarded_ad_unit_id: sanitizeAdUnitId(
       stored.rewarded_ad_unit_id ?? stored.rewardedAdUnitId ?? flagsRec.rewarded_ad_unit_id
+    ),
+    interstitial_interval: clampInterstitialInterval(
+      stored.interstitial_interval ?? stored.interstitialInterval ?? flagsRec.interstitial_interval,
+      3
     ),
     periodic_ad_interval_seconds: clampPeriodicAdIntervalSeconds(
       stored.periodic_ad_interval_seconds ??
@@ -867,6 +950,7 @@ export function extractAdControls(
     show_banner_on_home: pickBool('show_banner_on_home', 'showBannerOnHome', true),
     show_banner_on_map: pickBool('show_banner_on_map', 'showBannerOnMap', true),
     show_banner_on_game: pickBool('show_banner_on_game', 'showBannerOnGame', true),
+    daily_bonus_enabled: pickBool('daily_bonus_enabled', 'dailyBonusEnabled', true),
   };
 }
 
@@ -890,9 +974,13 @@ export function sanitizeAdControlsPatch(
     root.flags && typeof root.flags === 'object' && !Array.isArray(root.flags)
       ? (root.flags as Record<string, unknown>)
       : {};
+  const nestedFeatureFlags =
+    root.feature_flags && typeof root.feature_flags === 'object' && !Array.isArray(root.feature_flags)
+      ? (root.feature_flags as Record<string, unknown>)
+      : {};
 
   const pickVal = (snake: string, camel: string) => {
-    for (const src of [root, nestedAds, nestedFlags]) {
+    for (const src of [root, nestedAds, nestedFlags, nestedFeatureFlags]) {
       if (src[snake] !== undefined) return src[snake];
       if (src[camel] !== undefined) return src[camel];
     }
@@ -909,6 +997,7 @@ export function sanitizeAdControlsPatch(
   const rawBannerUnit = pickVal('banner_ad_unit_id', 'bannerAdUnitId');
   const rawInterUnit = pickVal('interstitial_ad_unit_id', 'interstitialAdUnitId');
   const rawRewardedUnit = pickVal('rewarded_ad_unit_id', 'rewardedAdUnitId');
+  const rawInterInterval = pickVal('interstitial_interval', 'interstitialInterval');
   const rawInterval = pickVal('periodic_ad_interval_seconds', 'periodicAdIntervalSeconds');
 
   return {
@@ -928,6 +1017,7 @@ export function sanitizeAdControlsPatch(
       'rewardedAdsEnabled',
       current.rewarded_ads_enabled
     ),
+    use_test_ads: resolveBool('use_test_ads', 'useTestAds', current.use_test_ads),
     admob_app_id: rawAdmob !== undefined ? sanitizeAdUnitId(rawAdmob) : current.admob_app_id,
     banner_ad_unit_id:
       rawBannerUnit !== undefined ? sanitizeAdUnitId(rawBannerUnit) : current.banner_ad_unit_id,
@@ -939,6 +1029,10 @@ export function sanitizeAdControlsPatch(
       rawRewardedUnit !== undefined
         ? sanitizeAdUnitId(rawRewardedUnit)
         : current.rewarded_ad_unit_id,
+    interstitial_interval:
+      rawInterInterval !== undefined
+        ? clampInterstitialInterval(rawInterInterval, current.interstitial_interval)
+        : current.interstitial_interval,
     periodic_ad_interval_seconds:
       rawInterval !== undefined
         ? clampPeriodicAdIntervalSeconds(rawInterval, current.periodic_ad_interval_seconds)
@@ -968,6 +1062,11 @@ export function sanitizeAdControlsPatch(
       'showBannerOnGame',
       current.show_banner_on_game
     ),
+    daily_bonus_enabled: resolveBool(
+      'daily_bonus_enabled',
+      'dailyBonusEnabled',
+      current.daily_bonus_enabled
+    ),
   };
 }
 
@@ -980,6 +1079,557 @@ export function withAdControlsSettings(
       ? { ...(currentSettings as Record<string, unknown>) }
       : {};
   base.adControls = adControls;
+  return base;
+}
+
+export interface AppLinksConfig {
+  play_store_url: string;
+  privacy_policy_url: string;
+  terms_url: string;
+  website_url: string;
+  support_url: string;
+  support_email: string;
+}
+
+export interface AppShareConfig {
+  enabled: boolean;
+  title: string;
+  message: string;
+  share_url: string;
+  reward_coins: number;
+  reward_boosters: number;
+  cooldown_seconds: number;
+  max_rewards_per_day: number;
+}
+
+export interface PrivacyPolicySection {
+  title: string;
+  body: string;
+}
+
+export interface AppPrivacyPolicyConfig {
+  last_updated: string;
+  intro_text: string;
+  policy_url: string;
+  sections: PrivacyPolicySection[];
+}
+
+export interface AppRemoteBannerItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  ctaText: string;
+  ctaUrl: string;
+  imageUrl: string;
+  actionType: RemoteBannerActionType;
+  actionTarget: string;
+  priority: number;
+  isActive: boolean;
+}
+
+export interface AppMaintenanceDetailsConfig {
+  title: string;
+  retry_after_seconds: number;
+}
+
+export interface AppVersionGateExtraConfig {
+  min_supported_version_code: number | null;
+  updateTitle: string;
+  updateMessage: string;
+  storeUrl: string;
+}
+
+export interface GameFeatureFlagsConfig {
+  share_reward_enabled: boolean;
+  hints_enabled: boolean;
+  shuffle_enabled: boolean;
+  daily_bonus_enabled: boolean;
+  live_banners_enabled: boolean;
+  online_prompt_enabled: boolean;
+  streak_multiplier_enabled: boolean;
+  early_finish_allowed: boolean;
+}
+
+export interface AnnouncementExtraMeta {
+  recordUid: string;
+  badge: string;
+  ctaText: string;
+  actionType: RemoteBannerActionType;
+  actionTarget: string;
+  isPinned: boolean;
+}
+
+function asObjRecord(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+}
+
+function sanitizeEmailSimple(raw: unknown): string {
+  const cleaned = sanitizeText(raw, 160).toLowerCase();
+  if (!cleaned) return '';
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned) ? cleaned : '';
+}
+
+function clampIntRange(raw: unknown, min: number, max: number, fallback: number): number {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+export function extractAppLinksConfig(settingsJson: unknown): AppLinksConfig {
+  const settings = asObjRecord(settingsJson);
+  const links = asObjRecord(settings.linksConfig);
+  const branding = asObjRecord(settings.branding);
+  return {
+    play_store_url: sanitizeHttpsUrl(
+      links.play_store_url ?? links.playStoreUrl ?? branding.playStoreUrl ?? branding.play_store_url
+    ),
+    privacy_policy_url: sanitizeHttpsUrl(
+      links.privacy_policy_url ??
+        links.privacyPolicyUrl ??
+        branding.privacyPolicyUrl ??
+        branding.privacy_policy_url
+    ),
+    terms_url: sanitizeHttpsUrl(links.terms_url ?? links.termsUrl ?? branding.termsUrl ?? branding.terms_url),
+    website_url: sanitizeHttpsUrl(
+      links.website_url ?? links.websiteUrl ?? branding.websiteUrl ?? branding.website_url
+    ),
+    support_url: sanitizeHttpsUrl(links.support_url ?? links.supportUrl),
+    support_email: sanitizeEmailSimple(
+      links.support_email ?? links.supportEmail ?? branding.supportEmail ?? branding.support_email
+    ),
+  };
+}
+
+export function validateAndSanitizeLinksPatch(
+  rawLinks: unknown,
+  current: AppLinksConfig
+): { value: AppLinksConfig; error?: string } {
+  const rec = asObjRecord(rawLinks);
+  const fields: Array<{
+    key: keyof Omit<AppLinksConfig, 'support_email'>;
+    camel: string;
+    label: string;
+  }> = [
+    { key: 'play_store_url', camel: 'playStoreUrl', label: 'Play Store URL' },
+    { key: 'privacy_policy_url', camel: 'privacyPolicyUrl', label: 'Privacy Policy URL' },
+    { key: 'terms_url', camel: 'termsUrl', label: 'Terms URL' },
+    { key: 'website_url', camel: 'websiteUrl', label: 'Website URL' },
+    { key: 'support_url', camel: 'supportUrl', label: 'Support URL' },
+  ];
+
+  const next: AppLinksConfig = { ...current };
+  for (const f of fields) {
+    if (rec[f.key] !== undefined || rec[f.camel] !== undefined) {
+      const check = validateHttpsUrlInput(rec[f.key] ?? rec[f.camel], f.label);
+      if (check.error) return { value: current, error: check.error };
+      next[f.key] = check.value;
+    }
+  }
+  if (rec.support_email !== undefined || rec.supportEmail !== undefined) {
+    const rawEmail = sanitizeText(rec.support_email ?? rec.supportEmail, 160).toLowerCase();
+    if (rawEmail && !sanitizeEmailSimple(rawEmail)) {
+      return { value: current, error: 'Support email must be a valid email address.' };
+    }
+    next.support_email = rawEmail;
+  }
+  return { value: next };
+}
+
+export function extractAppShareConfig(settingsJson: unknown): AppShareConfig {
+  const settings = asObjRecord(settingsJson);
+  const share = asObjRecord(settings.shareConfig);
+  const branding = asObjRecord(settings.branding);
+  const links = extractAppLinksConfig(settingsJson);
+  return {
+    enabled:
+      typeof share.enabled === 'boolean'
+        ? share.enabled
+        : true,
+    title: sanitizeText(share.title ?? branding.shareTitle ?? branding.share_title, 160) || 'Share & Earn Rewards',
+    message:
+      sanitizeText(share.message ?? branding.shareMessage ?? branding.share_message, 500) ||
+      'Play Candy Mind Match with me and challenge my high score!',
+    share_url: sanitizeHttpsUrl(share.share_url ?? share.shareUrl) || links.play_store_url,
+    reward_coins: clampIntRange(share.reward_coins ?? share.rewardCoins, 0, 100_000, 50),
+    reward_boosters: clampIntRange(share.reward_boosters ?? share.rewardBoosters, 0, 100, 1),
+    cooldown_seconds: clampIntRange(share.cooldown_seconds ?? share.cooldownSeconds, 0, 86_400, 3600),
+    max_rewards_per_day: clampIntRange(
+      share.max_rewards_per_day ?? share.maxRewardsPerDay,
+      0,
+      100,
+      3
+    ),
+  };
+}
+
+export function validateAndSanitizeSharePatch(
+  rawShare: unknown,
+  current: AppShareConfig
+): { value: AppShareConfig; error?: string } {
+  const rec = asObjRecord(rawShare);
+  const next: AppShareConfig = { ...current };
+
+  if (rec.enabled !== undefined) {
+    const b = parseOptionalBoolFlag(rec.enabled);
+    if (b !== undefined) next.enabled = b;
+  }
+  if (rec.title !== undefined) {
+    next.title = sanitizeText(rec.title, 160);
+  }
+  if (rec.message !== undefined) {
+    next.message = sanitizeText(rec.message, 500);
+  }
+  if (rec.share_url !== undefined || rec.shareUrl !== undefined) {
+    const urlCheck = validateHttpsUrlInput(rec.share_url ?? rec.shareUrl, 'Share URL');
+    if (urlCheck.error) return { value: current, error: urlCheck.error };
+    next.share_url = urlCheck.value;
+  }
+  if (rec.reward_coins !== undefined || rec.rewardCoins !== undefined) {
+    next.reward_coins = clampIntRange(rec.reward_coins ?? rec.rewardCoins, 0, 100_000, current.reward_coins);
+  }
+  if (rec.reward_boosters !== undefined || rec.rewardBoosters !== undefined) {
+    next.reward_boosters = clampIntRange(
+      rec.reward_boosters ?? rec.rewardBoosters,
+      0,
+      100,
+      current.reward_boosters
+    );
+  }
+  if (rec.cooldown_seconds !== undefined || rec.cooldownSeconds !== undefined) {
+    next.cooldown_seconds = clampIntRange(
+      rec.cooldown_seconds ?? rec.cooldownSeconds,
+      0,
+      86_400,
+      current.cooldown_seconds
+    );
+  }
+  if (rec.max_rewards_per_day !== undefined || rec.maxRewardsPerDay !== undefined) {
+    next.max_rewards_per_day = clampIntRange(
+      rec.max_rewards_per_day ?? rec.maxRewardsPerDay,
+      0,
+      100,
+      current.max_rewards_per_day
+    );
+  }
+  return { value: next };
+}
+
+export function extractAppPrivacyPolicyConfig(settingsJson: unknown): AppPrivacyPolicyConfig {
+  const settings = asObjRecord(settingsJson);
+  const pp = asObjRecord(settings.privacyPolicyConfig);
+  const links = extractAppLinksConfig(settingsJson);
+
+  const rawSections = Array.isArray(pp.sections) ? pp.sections : [];
+  const sections: PrivacyPolicySection[] = rawSections
+    .slice(0, 30)
+    .map((item) => {
+      const r = asObjRecord(item);
+      const title = sanitizeText(r.title, 140);
+      const body = sanitizeText(r.body, 4000);
+      return title || body ? { title, body } : null;
+    })
+    .filter((x): x is PrivacyPolicySection => x !== null);
+
+  return {
+    last_updated: sanitizeText(pp.last_updated ?? pp.lastUpdated, 40) || new Date().toISOString().slice(0, 10),
+    intro_text:
+      sanitizeText(pp.intro_text ?? pp.introText, 2000) ||
+      'We respect your privacy and only process minimal technical telemetry required for game progression, remote config, and rewarded ads.',
+    policy_url: sanitizeHttpsUrl(pp.policy_url ?? pp.policyUrl) || links.privacy_policy_url,
+    sections:
+      sections.length > 0
+        ? sections
+        : [
+            {
+              title: 'Data & Gameplay Storage',
+              body: 'Game progress, high scores, and booster balances are stored locally on your device and synchronized only when connected to live services.',
+            },
+            {
+              title: 'Advertising & Consent',
+              body: 'Banner, interstitial, and rewarded video ads are served responsibly via Google AdMob according to your regional consent settings.',
+            },
+          ],
+  };
+}
+
+export function validateAndSanitizePrivacyPolicyPatch(
+  rawPolicy: unknown,
+  current: AppPrivacyPolicyConfig
+): { value: AppPrivacyPolicyConfig; error?: string } {
+  const rec = asObjRecord(rawPolicy);
+  const next: AppPrivacyPolicyConfig = { ...current, sections: [...current.sections] };
+
+  if (rec.last_updated !== undefined || rec.lastUpdated !== undefined) {
+    next.last_updated = sanitizeText(rec.last_updated ?? rec.lastUpdated, 40) || current.last_updated;
+  }
+  if (rec.intro_text !== undefined || rec.introText !== undefined) {
+    next.intro_text = sanitizeText(rec.intro_text ?? rec.introText, 2000);
+  }
+  if (rec.policy_url !== undefined || rec.policyUrl !== undefined) {
+    const check = validateHttpsUrlInput(rec.policy_url ?? rec.policyUrl, 'Privacy Policy URL');
+    if (check.error) return { value: current, error: check.error };
+    next.policy_url = check.value;
+  }
+  if (Array.isArray(rec.sections)) {
+    next.sections = rec.sections
+      .slice(0, 30)
+      .map((item) => {
+        const s = asObjRecord(item);
+        const title = sanitizeText(s.title, 140);
+        const body = sanitizeText(s.body, 4000);
+        return title || body ? { title, body } : null;
+      })
+      .filter((x): x is PrivacyPolicySection => x !== null);
+  }
+  return { value: next };
+}
+
+export function extractAppBannersConfig(
+  settingsJson: unknown,
+  primaryBanner?: RemoteBannerConfig
+): AppRemoteBannerItem[] {
+  const settings = asObjRecord(settingsJson);
+  const rawList = Array.isArray(settings.bannersConfig) ? settings.bannersConfig : [];
+  if (rawList.length > 0) {
+    return rawList
+      .slice(0, 20)
+      .map((item, idx) => {
+        const r = asObjRecord(item);
+        const ctaUrl = sanitizeHttpsUrl(r.ctaUrl ?? r.cta_url);
+        const actionType = normalizeBannerActionType(
+          r.actionType ?? r.action_type,
+          ctaUrl ? 'URL' : 'PLAY'
+        );
+        const rawTarget = sanitizeText(r.actionTarget ?? r.action_target, 600);
+        const actionTarget =
+          actionType === 'URL' ? sanitizeHttpsUrl(rawTarget || ctaUrl) : rawTarget;
+        const prio = Number(r.priority ?? (20 - idx));
+        return {
+          id: sanitizeText(r.id, 60) || `banner_${idx + 1}`,
+          title: sanitizeText(r.title, 120),
+          subtitle: sanitizeText(r.subtitle ?? r.message, 500),
+          badge: sanitizeText(r.badge, 40),
+          ctaText: sanitizeText(r.ctaText ?? r.cta_label ?? r.ctaLabel, 40),
+          ctaUrl,
+          imageUrl: sanitizeBannerUrl(r.imageUrl ?? r.image_url),
+          actionType,
+          actionTarget,
+          priority: Number.isFinite(prio) ? Math.max(-999, Math.min(999, Math.round(prio))) : 0,
+          isActive:
+            typeof r.isActive === 'boolean'
+              ? r.isActive
+              : typeof r.is_active === 'boolean'
+                ? r.is_active
+                : Boolean(r.enabled ?? true),
+        };
+      })
+      .sort((a, b) => b.priority - a.priority);
+  }
+
+  if (primaryBanner && (primaryBanner.enabled || primaryBanner.title || primaryBanner.message)) {
+    const actionType = normalizeBannerActionType(
+      primaryBanner.actionType,
+      primaryBanner.cta_url ? 'URL' : 'PLAY'
+    );
+    return [
+      {
+        id: primaryBanner.id || 'primary_banner',
+        title: primaryBanner.title,
+        subtitle: primaryBanner.message,
+        badge: primaryBanner.badge || '',
+        ctaText: primaryBanner.cta_label,
+        ctaUrl: primaryBanner.cta_url,
+        imageUrl: primaryBanner.image_url,
+        actionType,
+        actionTarget:
+          actionType === 'URL'
+            ? sanitizeHttpsUrl(primaryBanner.actionTarget || primaryBanner.cta_url)
+            : sanitizeText(primaryBanner.actionTarget || '', 200),
+        priority: primaryBanner.priority ?? 10,
+        isActive: primaryBanner.enabled,
+      },
+    ];
+  }
+
+  return [];
+}
+
+export function validateAndSanitizeBannersPatch(
+  rawBanners: unknown
+): { value: AppRemoteBannerItem[]; error?: string } {
+  if (!Array.isArray(rawBanners)) {
+    return { value: [], error: 'banners must be an array.' };
+  }
+  const out: AppRemoteBannerItem[] = [];
+  for (let idx = 0; idx < Math.min(rawBanners.length, 20); idx++) {
+    const r = asObjRecord(rawBanners[idx]);
+    const actionType = normalizeBannerActionType(
+      r.actionType ?? r.action_type,
+      r.ctaUrl || r.cta_url ? 'URL' : 'PLAY'
+    );
+    const ctaRaw = r.ctaUrl ?? r.cta_url;
+    const ctaCheck = validateHttpsUrlInput(ctaRaw, `Banner #${idx + 1} CTA URL`);
+    if (ctaCheck.error) return { value: [], error: ctaCheck.error };
+
+    const rawTarget = sanitizeText(r.actionTarget ?? r.action_target, 600);
+    let actionTarget = rawTarget;
+    if (actionType === 'URL' && rawTarget) {
+      const targetCheck = validateHttpsUrlInput(rawTarget, `Banner #${idx + 1} actionTarget`);
+      if (targetCheck.error) return { value: [], error: targetCheck.error };
+      actionTarget = targetCheck.value;
+    }
+
+    const prio = Number(r.priority ?? (20 - idx));
+    out.push({
+      id: sanitizeText(r.id, 60) || `banner_${idx + 1}`,
+      title: sanitizeText(r.title, 120),
+      subtitle: sanitizeText(r.subtitle ?? r.message, 500),
+      badge: sanitizeText(r.badge, 40),
+      ctaText: sanitizeText(r.ctaText ?? r.cta_label ?? r.ctaLabel, 40),
+      ctaUrl: ctaCheck.value,
+      imageUrl: sanitizeBannerUrl(r.imageUrl ?? r.image_url),
+      actionType,
+      actionTarget: actionType === 'URL' ? actionTarget || ctaCheck.value : actionTarget,
+      priority: Number.isFinite(prio) ? Math.max(-999, Math.min(999, Math.round(prio))) : 0,
+      isActive:
+        typeof r.isActive === 'boolean'
+          ? r.isActive
+          : typeof r.is_active === 'boolean'
+            ? r.is_active
+            : Boolean(r.enabled ?? true),
+    });
+  }
+  return { value: out };
+}
+
+export function extractMaintenanceDetailsConfig(settingsJson: unknown): AppMaintenanceDetailsConfig {
+  const settings = asObjRecord(settingsJson);
+  const md = asObjRecord(settings.maintenanceDetails);
+  return {
+    title: sanitizeText(md.title, 120) || 'Scheduled Maintenance',
+    retry_after_seconds: clampIntRange(md.retry_after_seconds ?? md.retryAfterSeconds, 10, 86_400, 300),
+  };
+}
+
+export function extractVersionGateExtraConfig(settingsJson: unknown): AppVersionGateExtraConfig {
+  const settings = asObjRecord(settingsJson);
+  const vg = asObjRecord(settings.versionGate);
+  const rawMin = vg.min_supported_version_code ?? vg.minSupportedVersionCode;
+  const parsedMin =
+    rawMin !== undefined && rawMin !== null && rawMin !== ''
+      ? parseVersionCode(rawMin, 1)
+      : null;
+  const links = extractAppLinksConfig(settingsJson);
+  return {
+    min_supported_version_code: parsedMin,
+    updateTitle: sanitizeText(vg.updateTitle ?? vg.update_title, 120) || 'Update Available',
+    updateMessage:
+      sanitizeText(vg.updateMessage ?? vg.update_message, 400) ||
+      'A newer version with performance improvements and live rewards is ready.',
+    storeUrl: sanitizeHttpsUrl(vg.storeUrl ?? vg.store_url) || links.play_store_url,
+  };
+}
+
+export function extractGameFeatureFlags(
+  settingsJson: unknown,
+  adControls: AppAdControlsConfig,
+  customFlags: Record<string, RemoteFlagScalar>,
+  dbFlags: Array<{ key: string; isEnabled: boolean; appId: number | null }>
+): GameFeatureFlagsConfig {
+  const settings = asObjRecord(settingsJson);
+  const stored = asObjRecord(settings.gameFeatureFlags);
+  const dbMap = new Map<string, boolean>();
+  for (const f of dbFlags) {
+    const publicKey = f.appId ? f.key.replace(new RegExp(`@app${f.appId}$`), '') : f.key;
+    if (!dbMap.has(publicKey) || f.appId !== null) {
+      dbMap.set(publicKey, Boolean(f.isEnabled));
+    }
+  }
+
+  const pickBool = (key: keyof GameFeatureFlagsConfig, defaultVal: boolean): boolean => {
+    const fromCustom = parseOptionalBoolFlag(customFlags[key]);
+    if (fromCustom !== undefined) return fromCustom;
+    const fromStored = parseOptionalBoolFlag(stored[key]);
+    if (fromStored !== undefined) return fromStored;
+    if (dbMap.has(key)) return Boolean(dbMap.get(key));
+    return defaultVal;
+  };
+
+  return {
+    share_reward_enabled: pickBool('share_reward_enabled', true),
+    hints_enabled: pickBool('hints_enabled', true),
+    shuffle_enabled: pickBool('shuffle_enabled', true),
+    daily_bonus_enabled:
+      parseOptionalBoolFlag(customFlags.daily_bonus_enabled) ?? adControls.daily_bonus_enabled,
+    live_banners_enabled: pickBool('live_banners_enabled', true),
+    online_prompt_enabled: pickBool('online_prompt_enabled', true),
+    streak_multiplier_enabled: pickBool('streak_multiplier_enabled', true),
+    early_finish_allowed: pickBool('early_finish_allowed', true),
+  };
+}
+
+export function extractAnnouncementMetaMap(
+  settingsJson: unknown
+): Record<string, AnnouncementExtraMeta> {
+  const settings = asObjRecord(settingsJson);
+  const rawMap = asObjRecord(settings.announcementMeta);
+  const out: Record<string, AnnouncementExtraMeta> = {};
+  for (const [id, val] of Object.entries(rawMap)) {
+    const r = asObjRecord(val);
+    const actionType = normalizeBannerActionType(
+      r.actionType ?? r.action_type,
+      r.actionTarget || r.action_target ? 'URL' : 'NONE'
+    );
+    const rawTarget = sanitizeText(r.actionTarget ?? r.action_target, 600);
+    out[id] = {
+      recordUid: sanitizeText(r.recordUid ?? r.record_uid, 60) || `ann_${id}`,
+      badge: sanitizeText(r.badge, 40),
+      ctaText: sanitizeText(r.ctaText ?? r.cta_text, 40),
+      actionType,
+      actionTarget: actionType === 'URL' ? sanitizeHttpsUrl(rawTarget) : rawTarget,
+      isPinned: Boolean(r.isPinned ?? r.is_pinned),
+    };
+  }
+  return out;
+}
+
+export function withAnnouncementMetaEntry(
+  currentSettings: unknown,
+  annId: number,
+  meta: Partial<AnnouncementExtraMeta>
+): Record<string, unknown> {
+  const base = { ...asObjRecord(currentSettings) };
+  const map = { ...extractAnnouncementMetaMap(base) };
+  const key = String(annId);
+  const prev = map[key] || {
+    recordUid: `ann_${annId}`,
+    badge: '',
+    ctaText: '',
+    actionType: 'NONE' as RemoteBannerActionType,
+    actionTarget: '',
+    isPinned: false,
+  };
+  map[key] = {
+    ...prev,
+    ...meta,
+    recordUid: meta.recordUid || prev.recordUid || `ann_${annId}`,
+  };
+  base.announcementMeta = map;
+  return base;
+}
+
+export function removeAnnouncementMetaEntry(
+  currentSettings: unknown,
+  annId: number
+): Record<string, unknown> {
+  const base = { ...asObjRecord(currentSettings) };
+  const map = { ...extractAnnouncementMetaMap(base) };
+  delete map[String(annId)];
+  base.announcementMeta = map;
   return base;
 }
 
