@@ -11,6 +11,11 @@ import {
   ticketMessages,
   users,
 } from '../../db/schema.ts';
+import {
+  extractPublicPushConfig,
+  extractStoredPushFcmConfig,
+  sendFcmV1Notification,
+} from '../../lib/pushNotifications.ts';
 import { sanitizeText } from '../../lib/security.ts';
 import {
   isValidTicketPriority,
@@ -329,10 +334,27 @@ export function registerContentAndCommsRoutes(router: WorkerRouter): void {
         .orderBy(desc(notifications.createdAt))
         .limit(100),
       ctx.db.select().from(notificationTemplates).orderBy(notificationTemplates.name),
-      ctx.db.select({ id: connectedApps.id, name: connectedApps.name }).from(connectedApps),
+      ctx.db
+        .select({
+          id: connectedApps.id,
+          name: connectedApps.name,
+          settingsJson: connectedApps.settingsJson,
+        })
+        .from(connectedApps),
     ]);
 
     const appNameById = new Map(appRows.map((a) => [a.id, a.name]));
+    const scopedApp = appIdFilter ? appRows.find((a) => a.id === appIdFilter) : null;
+    const configuredFcmApps = appRows.filter((a) => Boolean(extractPublicPushConfig(a.settingsJson).configured));
+    const pushConfiguredForScope = scopedApp
+      ? extractPublicPushConfig(scopedApp.settingsJson).configured
+      : configuredFcmApps.length > 0 || Boolean(ctx.env.PUSH_PROVIDER_URL);
+    const pushProviderLabel =
+      (scopedApp && extractPublicPushConfig(scopedApp.settingsJson).configured) || configuredFcmApps.length > 0
+        ? 'firebase-fcm-v1'
+        : ctx.env.PUSH_PROVIDER_URL
+          ? 'webhook'
+          : 'none';
 
     return jsonResponse({
       data: rows.map((r) => ({
@@ -343,7 +365,7 @@ export function registerContentAndCommsRoutes(router: WorkerRouter): void {
       providers: {
         in_app: { configured: true, provider: 'cloudflare-d1-sqlite' },
         email: { configured: Boolean(ctx.env.EMAIL_PROVIDER_URL), provider: ctx.env.EMAIL_PROVIDER_URL ? 'webhook' : 'none' },
-        push: { configured: Boolean(ctx.env.PUSH_PROVIDER_URL), provider: ctx.env.PUSH_PROVIDER_URL ? 'webhook' : 'none' },
+        push: { configured: pushConfiguredForScope, provider: pushProviderLabel },
       },
     });
   });
@@ -386,9 +408,39 @@ export function registerContentAndCommsRoutes(router: WorkerRouter): void {
     } else if (channel === 'email' && !ctx.env.EMAIL_PROVIDER_URL) {
       deliveryStatus = 'failed';
       providerStatus = 'email_provider_unconfigured';
-    } else if (channel === 'push' && !ctx.env.PUSH_PROVIDER_URL) {
-      deliveryStatus = 'failed';
-      providerStatus = 'push_provider_unconfigured';
+    } else if (channel === 'push') {
+      if (appId) {
+        const appRows = await ctx.db
+          .select()
+          .from(connectedApps)
+          .where(eq(connectedApps.id, appId))
+          .limit(1);
+        const targetApp = appRows[0];
+        const fcmCfg = targetApp ? extractStoredPushFcmConfig(targetApp.settingsJson) : null;
+        if (targetApp && fcmCfg) {
+          const fcmResult = await sendFcmV1Notification({
+            serviceAccount: fcmCfg,
+            packageName: targetApp.packageName || targetApp.packageOrDomain,
+            input: {
+              title,
+              body: message,
+              targetType: 'all_users',
+              topic: fcmCfg.defaultTopic,
+              resolvedTargetValue: fcmCfg.defaultTopic,
+            },
+          });
+          deliveryStatus = fcmResult.ok ? 'delivered' : 'failed';
+          providerStatus = fcmResult.ok
+            ? `fcm_v1:${fcmResult.messageId}`
+            : `${fcmResult.errorCode}: ${fcmResult.errorMessage}`.slice(0, 240);
+        } else if (!ctx.env.PUSH_PROVIDER_URL) {
+          deliveryStatus = 'failed';
+          providerStatus = 'push_provider_unconfigured';
+        }
+      } else if (!ctx.env.PUSH_PROVIDER_URL) {
+        deliveryStatus = 'failed';
+        providerStatus = 'push_provider_unconfigured';
+      }
     }
 
     const created = await ctx.db

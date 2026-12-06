@@ -22,6 +22,7 @@ import {
   formatBrandingForSdk,
   withAppBrandingSettings,
 } from '../../lib/appBranding.ts';
+import { withUpsertedPushDeviceToken } from '../../lib/pushNotifications.ts';
 import {
   DEDICATED_AD_CONTROL_KEY_SET,
   deriveAppNameFromPackage,
@@ -448,6 +449,8 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       osVersion?: string;
       android_version?: string;
       manufacturer?: string;
+      fcm_token?: string;
+      fcmToken?: string;
       payload?: Record<string, unknown>;
     }>(ctx.request);
 
@@ -738,8 +741,11 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       })
       .returning();
 
+    const fcmToken = sanitizeText(body.fcm_token || body.fcmToken || '', 500);
+    const hasValidFcmToken = fcmToken.length >= 20 && !/\s/.test(fcmToken);
+
     if (!registered) {
-      const nextSettings: Record<string, unknown> = {
+      let nextSettings: Record<string, unknown> = {
         ...((app.settingsJson as Record<string, unknown>) || {}),
         lastClientVersionName: versionName || app.currentVersion,
         lastClientVersionCode: versionCode,
@@ -747,6 +753,15 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         lastClientDeviceModel: deviceInfo.device_model,
         lastClientOsVersion: deviceInfo.os_version,
       };
+      if (hasValidFcmToken) {
+        nextSettings = withUpsertedPushDeviceToken(nextSettings, {
+          token: fcmToken,
+          platform,
+          appVersion: versionName || app.currentVersion,
+          deviceModel: deviceInfo.device_model || undefined,
+          updatedAt: lastSeenDate.toISOString(),
+        });
+      }
       const nextHealth =
         heartbeatStatus === 'error' || heartbeatStatus === 'degraded' || heartbeatStatus === 'critical'
           ? 'degraded'

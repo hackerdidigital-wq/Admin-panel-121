@@ -26,6 +26,10 @@ import {
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { AppBrandingTab, type AppBrandingPayload } from '../components/apps/AppBrandingTab';
 import { AppProductsTab, type AppProductItem } from '../components/apps/AppProductsTab';
+import {
+  AppPushNotificationsTab,
+  type PublicPushConfigState,
+} from '../components/apps/AppPushNotificationsTab';
 import { useToast } from '../components/common/Toast';
 import { useAppScope, type ConnectedAppRecord } from '../contexts/AppScopeContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -89,6 +93,7 @@ interface WorkspaceResponse {
     };
     enabledModules?: string[];
   };
+  pushConfig?: PublicPushConfigState | null;
   branding?: AppBrandingPayload;
   stats: {
     endUsersCount: number;
@@ -338,12 +343,27 @@ type WorkspaceTab =
   | 'branding'
   | 'products'
   | 'announcements'
+  | 'push'
   | 'collections'
   | 'users'
   | 'config'
   | 'storage'
   | 'sdk'
   | 'backups';
+
+const VALID_WORKSPACE_TABS: ReadonlySet<string> = new Set([
+  'overview',
+  'branding',
+  'products',
+  'announcements',
+  'push',
+  'collections',
+  'users',
+  'config',
+  'storage',
+  'sdk',
+  'backups',
+]);
 
 const SCOPE_OPTIONS = [
   'config:read',
@@ -358,14 +378,22 @@ const SCOPE_OPTIONS = [
 
 export const AppWorkspacePage: React.FC<{
   appId: number;
+  initialTab?: string;
   onBack: () => void;
   onNavigate: (viewId: string) => void;
-}> = ({ appId, onBack, onNavigate }) => {
+}> = ({ appId, initialTab, onBack, onNavigate }) => {
   const { hasPerm } = useAuth();
   const { pushToast } = useToast();
   const { refreshApps, setSelectedAppId } = useAppScope();
 
-  const [tab, setTab] = useState<WorkspaceTab>('overview');
+  const [tab, setTab] = useState<WorkspaceTab>(
+    initialTab && VALID_WORKSPACE_TABS.has(initialTab) ? (initialTab as WorkspaceTab) : 'overview'
+  );
+  useEffect(() => {
+    if (initialTab && VALID_WORKSPACE_TABS.has(initialTab)) {
+      setTab(initialTab as WorkspaceTab);
+    }
+  }, [initialTab]);
   const [workspace, setWorkspace] = useState<WorkspaceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1445,6 +1473,7 @@ export const AppWorkspacePage: React.FC<{
     { id: 'branding', label: 'Branding & Appearance' },
     { id: 'products', label: `Products & Store (${stats.productsCount ?? products.length})` },
     { id: 'announcements', label: `Announcements & Remote (${announcements.length})` },
+    { id: 'push', label: 'Push Notifications' },
     { id: 'collections', label: `Collections & Backend (${collections.length})` },
     { id: 'users', label: `${isGamePlatform ? 'Players' : 'End-Users'} (${stats.endUsersCount})` },
     { id: 'config', label: `Flags & Releases (${flags.length + releases.length})` },
@@ -3225,6 +3254,22 @@ export const AppWorkspacePage: React.FC<{
           canManage={hasPerm('apps.manage') || canManageAppScoped}
           canUploadFiles={hasPerm('files.write')}
           onDataChanged={() => loadWorkspace(true)}
+        />
+      )}
+
+      {/* TAB 1C: PUSH NOTIFICATIONS (FIREBASE FCM HTTP v1) */}
+      {tab === 'push' && (
+        <AppPushNotificationsTab
+          appId={app.id}
+          appName={app.name}
+          packageName={canonicalPackageName}
+          canManage={hasPerm('apps.manage') || canManageAppScoped}
+          canSend={hasPerm('notifications.send') || hasPerm('apps.manage') || canManageAppScoped}
+          initialConfig={workspace.pushConfig ?? null}
+          onDataChanged={async () => {
+            await loadWorkspace(true);
+            await refreshApps();
+          }}
         />
       )}
 

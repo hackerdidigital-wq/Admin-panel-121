@@ -195,10 +195,13 @@ const AdminWorkspace: React.FC = () => {
       return <DashboardPage mode="activity" onNavigate={navigate} />;
     }
     if (activeView.startsWith('app-workspace:')) {
-      const workspaceAppId = Number(activeView.split(':')[1]);
+      const parts = activeView.split(':');
+      const workspaceAppId = Number(parts[1]);
+      const workspaceInitialTab = parts[2] || undefined;
       return (
         <AppWorkspacePage
           appId={workspaceAppId}
+          initialTab={workspaceInitialTab}
           onBack={() => navigate('apps-directory')}
           onNavigate={navigate}
         />
@@ -229,7 +232,7 @@ const AdminWorkspace: React.FC = () => {
       return <ContentPage subview={activeView} />;
     }
     if (activeView.startsWith('notifications-')) {
-      return <NotificationsPage subview={activeView} />;
+      return <NotificationsPage subview={activeView} onNavigate={navigate} />;
     }
     if (activeView.startsWith('finance-')) {
       return <FinancePage subview={activeView} />;

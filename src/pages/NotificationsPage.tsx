@@ -28,10 +28,13 @@ interface TemplateRow {
   body: string;
 }
 
-export const NotificationsPage: React.FC<{ subview: string }> = ({ subview }) => {
+export const NotificationsPage: React.FC<{
+  subview: string;
+  onNavigate?: (viewId: string) => void;
+}> = ({ subview, onNavigate }) => {
   const { hasPerm } = useAuth();
   const { pushToast } = useToast();
-  const { selectedAppId, selectedApp } = useAppScope();
+  const { selectedAppId, selectedApp, apps } = useAppScope();
   const [rows, setRows] = useState<NotifRow[]>([]);
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [providers, setProviders] = useState<{
@@ -290,9 +293,30 @@ export const NotificationsPage: React.FC<{ subview: string }> = ({ subview }) =>
           <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
             <p className="text-slate-500">Push Channel</p>
             <p className={`mt-1 font-medium ${providers.push.configured ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
-              {providers.push.configured ? `Configured (${providers.push.provider})` : 'Not Configured (PUSH_PROVIDER_URL unset)'}
+              {providers.push.configured ? `Configured (${providers.push.provider})` : 'Configure in App Push Tab'}
             </p>
           </div>
+        </div>
+      )}
+
+      {onNavigate && (selectedApp || apps.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 p-4 text-xs dark:border-blue-900/60 dark:bg-blue-950/40">
+          <div>
+            <p className="font-semibold text-blue-950 dark:text-blue-100">
+              App Push Notifications & Firebase FCM v1 Credentials
+            </p>
+            <p className="mt-0.5 text-blue-800/80 dark:text-blue-200/80">
+              Configure Firebase Service Account JSON, upload push images & deep links, and target All Users, Topic, or Device Token inside{' '}
+              <span className="font-semibold">{(selectedApp || apps[0])?.name}</span>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate(`app-workspace:${(selectedApp || apps[0]).id}:push`)}
+            className="h-9 rounded-lg bg-blue-600 px-3.5 font-medium text-white hover:bg-blue-700"
+          >
+            Open Push Notifications Console
+          </button>
         </div>
       )}
 

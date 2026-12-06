@@ -23,6 +23,7 @@ import { registerMultiAppAndSdkRoutes } from './routes/multiAppAndSdk.ts';
 import { registerOpsAndSecurityRoutes } from './routes/opsAndSecurity.ts';
 import { registerPackageSyncRoutes } from './routes/packageSync.ts';
 import { registerProductsAndSyncRoutes } from './routes/productsAndSync.ts';
+import { registerPushNotificationRoutes } from './routes/pushNotifications.ts';
 import { registerUsersAndRolesRoutes } from './routes/usersAndRoles.ts';
 import type { WorkerContext, WorkerEnv, WorkerExecutionContext } from './types.ts';
 
@@ -37,6 +38,7 @@ function createRouter(): WorkerRouter {
   registerPackageSyncRoutes(router);
   registerAppBrandingRoutes(router);
   registerProductsAndSyncRoutes(router);
+  registerPushNotificationRoutes(router);
   registerAppMasterControlRoutes(router);
   registerUsersAndRolesRoutes(router);
   registerContentAndCommsRoutes(router);

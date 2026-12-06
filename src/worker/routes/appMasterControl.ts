@@ -41,6 +41,10 @@ import {
   formatProductForAdmin,
   type ProductRowLike,
 } from '../../lib/products.ts';
+import {
+  extractPublicPushConfig,
+  redactPushSecretsFromSettingsJson,
+} from '../../lib/pushNotifications.ts';
 import { computeSha256, generateUid, sanitizeText } from '../../lib/security.ts';
 import { writeAuditLog } from '../audit.ts';
 import { requireAppAccess, requirePermission } from '../auth.ts';
@@ -463,9 +467,11 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         pkg
       )
     );
+    const pushConfig = extractPublicPushConfig(app.settingsJson);
     return jsonResponse({
       app: {
         ...app,
+        settingsJson: redactPushSecretsFromSettingsJson(app.settingsJson),
         versionCode,
         connectionConfig,
         backendNamespace: namespace,
@@ -473,11 +479,13 @@ export function registerAppMasterControlRoutes(router: WorkerRouter): void {
         hasWebhookSecret: Boolean(app.webhookSecret),
         logoUrl: branding.logoUrl,
         branding,
+        pushConfig,
         firebaseProjectId: appFb.firebase_project_id,
         firebaseAppId: appFb.firebase_app_id,
         firebaseProjectNumber: appFb.firebase_project_number,
         firebaseStorageBucket: appFb.firebase_storage_bucket,
       },
+      pushConfig,
       branding,
       stats: {
         endUsersCount: endUsersList.length,

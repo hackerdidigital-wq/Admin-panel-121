@@ -54,6 +54,11 @@ import {
   withAdControlsSettings,
   withConnectionSettings,
 } from '../../lib/packageSync.ts';
+import {
+  extractPublicPushConfig,
+  redactPushSecretsFromSettingsJson,
+  withUpsertedPushDeviceToken,
+} from '../../lib/pushNotifications.ts';
 import { computeSha256, generateSessionToken, generateUid, sanitizeText } from '../../lib/security.ts';
 import { parsePaginationQuery, slugify } from '../../lib/validation.ts';
 import {
@@ -423,10 +428,12 @@ function formatAppRecord(app: typeof connectedApps.$inferSelect, origin?: string
   });
   return {
     ...app,
+    settingsJson: redactPushSecretsFromSettingsJson(app.settingsJson),
     webhookSecret: undefined,
     hasWebhookSecret: Boolean(app.webhookSecret),
     logoUrl: branding.logoUrl,
     branding,
+    pushConfig: extractPublicPushConfig(app.settingsJson),
     adControls,
     versionCode,
     connectionConfig,
@@ -2676,6 +2683,8 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       deviceModel?: string;
       osVersion?: string;
       country?: string;
+      fcm_token?: string;
+      fcmToken?: string;
       metadata?: Record<string, unknown>;
     }>(ctx.request);
 
@@ -2683,6 +2692,9 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
     if (!externalUserId) {
       return errorResponse(400, 'externalUserId is required.');
     }
+
+    const fcmToken = sanitizeText(body.fcm_token || body.fcmToken || '', 500);
+    const validFcmToken = fcmToken.length >= 20 && !/\s/.test(fcmToken) ? fcmToken : '';
 
     const existingRows = await ctx.db
       .select()
@@ -2698,6 +2710,11 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
     const now = new Date();
     let appUser: typeof appUsers.$inferSelect;
     const isNew = !existing;
+    const mergedUserMetadata = {
+      ...(existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
+      ...(body.metadata && typeof body.metadata === 'object' ? body.metadata : {}),
+      ...(validFcmToken ? { fcmToken: validFcmToken, fcmUpdatedAt: now.toISOString() } : {}),
+    };
 
     if (existing) {
       const updated = await ctx.db
@@ -2714,8 +2731,7 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
             body.osVersion !== undefined ? sanitizeText(body.osVersion, 60) : existing.osVersion,
           country: body.country !== undefined ? sanitizeText(body.country, 40) : existing.country,
           ipAddress: ctx.clientIp,
-          metadata:
-            body.metadata && typeof body.metadata === 'object' ? body.metadata : existing.metadata,
+          metadata: mergedUserMetadata,
           totalSessions: existing.totalSessions + 1,
           lastActiveAt: now,
           updatedAt: now,
@@ -2737,12 +2753,30 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
           osVersion: sanitizeText(body.osVersion, 60),
           country: sanitizeText(body.country, 40),
           ipAddress: ctx.clientIp,
-          metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
+          metadata: mergedUserMetadata,
           totalSessions: 1,
           lastActiveAt: now,
         })
         .returning();
       appUser = inserted[0];
+    }
+
+    if (validFcmToken) {
+      await ctx.db
+        .update(connectedApps)
+        .set({
+          settingsJson: withUpsertedPushDeviceToken(app.settingsJson, {
+            token: validFcmToken,
+            externalUserId,
+            platform: app.platform,
+            appVersion: appUser.appVersion || undefined,
+            deviceModel: appUser.deviceModel || undefined,
+            updatedAt: now.toISOString(),
+          }),
+          updatedAt: now,
+        })
+        .where(eq(connectedApps.id, app.id))
+        .catch(() => {});
     }
 
     await ctx.db
