@@ -1,9 +1,12 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { appEvents, appUsers, connectedApps, notifications } from '../../db/schema.ts';
+import { appAnnouncements, appEvents, appUsers, connectedApps, notifications } from '../../db/schema.ts';
 import {
   isValidPackageNameFormat,
   normalizePackageName,
   validateFirebaseAppId,
+  validateFirebaseProjectId,
+  validateFirebaseProjectNumber,
+  withAnnouncementMetaEntry,
   withConnectionSettings,
 } from '../../lib/packageSync.ts';
 import {
@@ -31,6 +34,12 @@ export interface PushHistoryEntry {
   body: string;
   imageUrl: string;
   deepLink: string;
+  channelId: string;
+  screen: string;
+  level: string;
+  externalUrl: string;
+  payloadMode: 'notification_and_data' | 'data_only';
+  announcementId: number | null;
   targetType: 'all_users' | 'topic' | 'token';
   targetValue: string;
   isTest: boolean;
@@ -56,12 +65,21 @@ function formatPushEventRow(row: typeof appEvents.$inferSelect): PushHistoryEntr
   const targetType: PushHistoryEntry['targetType'] =
     rawTargetType === 'topic' || rawTargetType === 'token' ? rawTargetType : 'all_users';
   const rawStatus = String(payload.status || (row.severity === 'error' ? 'failed' : 'delivered'));
+  const rawMode = String(payload.payloadMode || 'notification_and_data');
+  const announcementIdNum = Number(payload.announcementId);
   return {
     id: row.id,
     title: String(payload.title || ''),
     body: String(payload.body || ''),
     imageUrl: String(payload.imageUrl || ''),
     deepLink: String(payload.deepLink || ''),
+    channelId: String(payload.channelId || 'candy_mind_match_alerts'),
+    screen: String(payload.screen || ''),
+    level: String(payload.level || ''),
+    externalUrl: String(payload.externalUrl || ''),
+    payloadMode: rawMode === 'data_only' ? 'data_only' : 'notification_and_data',
+    announcementId:
+      Number.isFinite(announcementIdNum) && announcementIdNum > 0 ? announcementIdNum : null,
     targetType,
     targetValue: String(payload.targetValue || ''),
     isTest: Boolean(payload.isTest),
@@ -88,6 +106,10 @@ function formatMaskedRegisteredDevices(settingsJson: unknown) {
     platform: item.platform || 'android',
     appVersion: item.appVersion || '',
     deviceModel: item.deviceModel || '',
+    fcmTopic: item.fcmTopic || '',
+    notificationsGranted:
+      typeof item.notificationsGranted === 'boolean' ? item.notificationsGranted : null,
+    trigger: item.trigger || '',
     topics: item.topics || [],
     updatedAt: item.updatedAt,
   }));
@@ -197,12 +219,18 @@ async function handleAdminPushSend(
     ? {
         ...rawBody,
         title:
-          sanitizeText(String(rawBody.title ?? ''), 120) || `Test Push · ${app.name}`,
+          sanitizeText(String(rawBody.title ?? ''), 100) ||
+          sanitizeText(`Test Push · ${app.name}`, 100),
         body:
-          sanitizeText(String(rawBody.body ?? rawBody.message ?? rawBody.text ?? ''), 1000) ||
-          `Firebase FCM HTTP v1 connection verified for ${app.name} (${app.packageName || app.packageOrDomain}).`,
+          sanitizeText(String(rawBody.body ?? rawBody.message ?? rawBody.text ?? ''), 500) ||
+          sanitizeText(
+            `Firebase FCM HTTP v1 connection verified for ${app.name} (${app.packageName || app.packageOrDomain}).`,
+            500
+          ),
         targetType:
-          rawBody.targetType ?? rawBody.target_type ?? (rawBody.token ? 'token' : rawBody.topic ? 'topic' : 'all_users'),
+          rawBody.targetType ??
+          rawBody.target_type ??
+          (rawBody.token ? 'token' : rawBody.topic ? 'topic' : 'all_users'),
         isTest: true,
       }
     : rawBody;
@@ -233,6 +261,56 @@ async function handleAdminPushSend(
     : `${result.errorCode}: ${result.errorMessage}`.slice(0, 240);
   const now = new Date();
 
+  let createdAnnouncementId: number | null = null;
+  if (result.ok && validated.value.alsoPublishAnnouncement) {
+    const annActionUrl = validated.value.externalUrl || '';
+    const annActionType = annActionUrl
+      ? 'URL'
+      : validated.value.screen === 'play'
+        ? 'PLAY'
+        : validated.value.screen === 'levels'
+          ? 'LEVELS'
+          : 'NONE';
+    const annActionTarget = annActionUrl
+      ? annActionUrl
+      : validated.value.screen === 'play' && validated.value.level
+        ? validated.value.level
+        : '';
+
+    const insertedAnn = await ctx.db
+      .insert(appAnnouncements)
+      .values({
+        appId: app.id,
+        packageName: effectivePkg,
+        title: validated.value.title,
+        body: validated.value.body,
+        active: 1,
+        priority: validated.value.channelId === 'candy_mind_match_alerts' ? 50 : 10,
+        actionUrl: annActionUrl,
+        expiresAt: null,
+        createdBy: ctx.adminUser!.id,
+      })
+      .returning()
+      .catch(() => []);
+
+    if (insertedAnn[0]) {
+      createdAnnouncementId = insertedAnn[0].id;
+      const nextSettings = withAnnouncementMetaEntry(app.settingsJson, insertedAnn[0].id, {
+        recordUid: `ann_${insertedAnn[0].id}`,
+        badge: validated.value.channelId === 'candy_mind_match_alerts' ? 'ALERT' : 'NEWS',
+        ctaText: annActionUrl ? 'Open' : validated.value.screen === 'play' ? 'Play Now' : '',
+        actionType: annActionType,
+        actionTarget: annActionTarget,
+        isPinned: validated.value.channelId === 'candy_mind_match_alerts',
+      });
+      await ctx.db
+        .update(connectedApps)
+        .set({ settingsJson: nextSettings, updatedAt: now })
+        .where(eq(connectedApps.id, app.id))
+        .catch(() => {});
+    }
+  }
+
   const [createdNotifRows, createdEventRows] = await Promise.all([
     ctx.db
       .insert(notifications)
@@ -260,6 +338,12 @@ async function handleAdminPushSend(
           body: validated.value.body,
           imageUrl: validated.value.imageUrl || '',
           deepLink: validated.value.deepLink || '',
+          channelId: validated.value.channelId || 'candy_mind_match_alerts',
+          screen: validated.value.screen || '',
+          level: validated.value.level || '',
+          externalUrl: validated.value.externalUrl || '',
+          payloadMode: validated.value.payloadMode || 'notification_and_data',
+          announcementId: createdAnnouncementId,
           targetType: validated.value.targetType,
           targetValue: validated.value.resolvedTargetValue,
           isTest: Boolean(validated.value.isTest),
@@ -284,12 +368,16 @@ async function handleAdminPushSend(
     targetId: app.id,
     details: {
       package_name: effectivePkg,
+      channelId: validated.value.channelId,
+      screen: validated.value.screen || undefined,
+      level: validated.value.level || undefined,
       targetType: validated.value.targetType,
       targetValue:
         validated.value.targetType === 'token'
           ? `${validated.value.resolvedTargetValue.slice(0, 10)}...`
           : validated.value.resolvedTargetValue,
       isTest: Boolean(validated.value.isTest),
+      announcementId: createdAnnouncementId ?? undefined,
       status: deliveryStatus,
       httpStatus: result.httpStatus,
       fcmMessageId: result.messageId || undefined,
@@ -308,6 +396,9 @@ async function handleAdminPushSend(
       {
         package_name: effectivePkg,
         title: validated.value.title,
+        channel_id: validated.value.channelId,
+        screen: validated.value.screen || '',
+        level: validated.value.level || '',
         targetType: validated.value.targetType,
         targetValue:
           validated.value.targetType === 'token'
@@ -323,6 +414,7 @@ async function handleAdminPushSend(
     ok: result.ok,
     status: deliveryStatus,
     result,
+    announcementId: createdAnnouncementId,
     notification: createdNotifRows[0] ?? null,
     historyEntry: createdEventRows[0] ? formatPushEventRow(createdEventRows[0]) : null,
   });
@@ -361,13 +453,37 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
       service_account_json?: unknown;
       defaultTopic?: string;
       default_topic?: string;
+      firebaseProjectId?: string;
+      firebase_project_id?: string;
+      firebaseProjectNumber?: string;
+      firebase_project_number?: string;
       firebaseAppId?: string;
       firebase_app_id?: string;
     }>(ctx.request);
 
     const currentSettings = { ...asObj(app.settingsJson) };
     const defaultTopicRaw = body.defaultTopic ?? body.default_topic;
+    const fbProjIdInput = body.firebaseProjectId ?? body.firebase_project_id;
+    const fbProjNumInput = body.firebaseProjectNumber ?? body.firebase_project_number;
     const fbAppInput = body.firebaseAppId ?? body.firebase_app_id;
+
+    let validatedFbProjId: string | undefined;
+    if (fbProjIdInput !== undefined && String(fbProjIdInput).trim() !== '') {
+      const fbProjCheck = validateFirebaseProjectId(fbProjIdInput);
+      if (fbProjCheck.error) {
+        return errorResponse(400, fbProjCheck.error);
+      }
+      validatedFbProjId = fbProjCheck.value;
+    }
+
+    let validatedFbProjNum: string | undefined;
+    if (fbProjNumInput !== undefined && String(fbProjNumInput).trim() !== '') {
+      const fbNumCheck = validateFirebaseProjectNumber(fbProjNumInput);
+      if (fbNumCheck.error) {
+        return errorResponse(400, fbNumCheck.error);
+      }
+      validatedFbProjNum = fbNumCheck.value;
+    }
 
     let validatedFbAppId: string | undefined;
     if (fbAppInput !== undefined && String(fbAppInput).trim() !== '') {
@@ -432,12 +548,13 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
         {
           connectionConfig: {
             firebase_project_id: parsed.config.projectId,
+            firebase_project_number: validatedFbProjNum,
             firebase_app_id: validatedFbAppId,
           },
         }
       );
     } else {
-      // Update defaultTopic / firebase_app_id without overwriting stored private key
+      // Update defaultTopic / firebase metadata without overwriting stored private key
       const existingStored = extractStoredPushFcmConfig(currentSettings);
       const nextDefaultTopic = sanitizeTopicName(
         defaultTopicRaw ?? existingStored?.defaultTopic,
@@ -461,9 +578,11 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
           },
         };
       }
-      if (validatedFbAppId) {
+      if (validatedFbProjId || validatedFbProjNum || validatedFbAppId) {
         nextSettings = withConnectionSettings(nextSettings, {
           connectionConfig: {
+            firebase_project_id: validatedFbProjId,
+            firebase_project_number: validatedFbProjNum,
             firebase_app_id: validatedFbAppId,
           },
         });
@@ -542,6 +661,11 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
       fcm_token?: string;
       fcmToken?: string;
       token?: string;
+      fcm_topic?: string;
+      fcmTopic?: string;
+      notifications_granted?: boolean;
+      notificationsGranted?: boolean;
+      trigger?: string;
       external_user_id?: string;
       externalUserId?: string;
       user_id?: string;
@@ -569,9 +693,15 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
     const appVersion = sanitizeText(body.app_version || body.version_name || '', 40);
     const deviceModel = sanitizeText(body.device_model || '', 80);
     const platform = sanitizeText(body.platform || app.platform || 'android', 30);
+    const fcmTopic = sanitizeTopicName(body.fcm_topic ?? body.fcmTopic, '');
+    const rawGranted = body.notifications_granted ?? body.notificationsGranted;
+    const notificationsGranted = typeof rawGranted === 'boolean' ? rawGranted : undefined;
+    const trigger = sanitizeText(body.trigger || 'push_register', 80);
     const topics = Array.isArray(body.topics)
       ? body.topics.map((t) => sanitizeTopicName(t, '')).filter(Boolean).slice(0, 12)
-      : undefined;
+      : fcmTopic
+        ? [fcmTopic]
+        : undefined;
 
     const nowIso = new Date().toISOString();
     const nextSettings = withUpsertedPushDeviceToken(app.settingsJson, {
@@ -580,6 +710,9 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
       platform,
       appVersion: appVersion || undefined,
       deviceModel: deviceModel || undefined,
+      fcmTopic: fcmTopic || undefined,
+      notificationsGranted,
+      trigger,
       topics,
       updatedAt: nowIso,
     });
@@ -605,6 +738,8 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
             metadata: {
               ...asObj(existingUsers[0].metadata),
               fcmToken: token,
+              fcmTopic: fcmTopic || 'all_users',
+              notificationsGranted,
               fcmUpdatedAt: nowIso,
             },
             updatedAt: new Date(),

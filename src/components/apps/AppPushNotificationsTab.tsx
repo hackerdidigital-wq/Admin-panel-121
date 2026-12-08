@@ -21,6 +21,7 @@ export interface PublicPushConfigState {
   provider: 'firebase-fcm-v1' | 'unconfigured';
   projectId: string;
   firebaseProjectId: string;
+  firebaseProjectNumber?: string;
   firebaseAppId: string;
   clientEmailMasked: string;
   privateKeyId: string;
@@ -36,6 +37,9 @@ export interface RegisteredPushDevice {
   platform: string;
   appVersion: string;
   deviceModel: string;
+  fcmTopic?: string;
+  notificationsGranted?: boolean | null;
+  trigger?: string;
   topics: string[];
   updatedAt: string;
 }
@@ -46,6 +50,12 @@ export interface PushHistoryItem {
   body: string;
   imageUrl: string;
   deepLink: string;
+  channelId?: string;
+  screen?: string;
+  level?: string;
+  externalUrl?: string;
+  payloadMode?: 'notification_and_data' | 'data_only';
+  announcementId?: number | null;
   targetType: 'all_users' | 'topic' | 'token';
   targetValue: string;
   isTest: boolean;
@@ -62,6 +72,7 @@ export interface PushHistoryItem {
 interface PushSendResponse {
   ok: boolean;
   status: 'delivered' | 'failed';
+  announcementId?: number | null;
   result: {
     ok: boolean;
     stage: string;
@@ -85,6 +96,16 @@ interface AppPushNotificationsTabProps {
   onDataChanged?: () => Promise<void> | void;
 }
 
+const SCREEN_OPTIONS = [
+  { value: '', label: 'Default (App Launch / None)' },
+  { value: 'notifications', label: 'notifications — Notifications Inbox' },
+  { value: 'daily_rewards', label: 'daily_rewards — Daily Rewards' },
+  { value: 'levels', label: 'levels — Level Select' },
+  { value: 'play', label: 'play — Direct Level Gameplay' },
+  { value: 'settings', label: 'settings — Settings Screen' },
+  { value: 'home', label: 'home — Home Screen' },
+] as const;
+
 export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = ({
   appId,
   appName,
@@ -95,6 +116,7 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
   onDataChanged,
 }) => {
   const { pushToast } = useToast();
+  const isCandyApp = packageName.toLowerCase() === 'com.cyberking.candymindmatch';
 
   const [loading, setLoading] = useState(true);
   const [config, setConfig] = useState<PublicPushConfigState | null>(initialConfig ?? null);
@@ -105,7 +127,16 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
   const [showCredentialsForm, setShowCredentialsForm] = useState(!(initialConfig?.configured ?? false));
   const [serviceAccountJsonText, setServiceAccountJsonText] = useState('');
   const [defaultTopic, setDefaultTopic] = useState(initialConfig?.defaultTopic || 'all_users');
-  const [firebaseAppId, setFirebaseAppId] = useState(initialConfig?.firebaseAppId || '');
+  const [firebaseProjectIdInput, setFirebaseProjectIdInput] = useState(
+    initialConfig?.firebaseProjectId || (isCandyApp ? 'psychic-advantage-nsmzh' : '')
+  );
+  const [firebaseProjectNumberInput, setFirebaseProjectNumberInput] = useState(
+    initialConfig?.firebaseProjectNumber || (isCandyApp ? '663704095886' : '')
+  );
+  const [firebaseAppId, setFirebaseAppId] = useState(
+    initialConfig?.firebaseAppId ||
+      (isCandyApp ? '1:663704095886:android:51917d3b7fb6839b798ddf' : '')
+  );
   const [savingConfig, setSavingConfig] = useState(false);
 
   // Test notification state
@@ -117,7 +148,17 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
   const [bodyText, setBodyText] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [previewImgFailed, setPreviewImgFailed] = useState(false);
+  const [channelId, setChannelId] = useState<'candy_mind_match_alerts' | 'candy_mind_match_general'>(
+    'candy_mind_match_alerts'
+  );
+  const [payloadMode, setPayloadMode] = useState<'notification_and_data' | 'data_only'>(
+    'notification_and_data'
+  );
+  const [screen, setScreen] = useState('');
+  const [level, setLevel] = useState('');
   const [deepLink, setDeepLink] = useState('');
+  const [externalUrl, setExternalUrl] = useState('');
+  const [alsoPublishAnnouncement, setAlsoPublishAnnouncement] = useState(false);
   const [targetType, setTargetType] = useState<'all_users' | 'topic' | 'token'>('all_users');
   const [customTopic, setCustomTopic] = useState('');
   const [deviceToken, setDeviceToken] = useState('');
@@ -139,7 +180,16 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
       setConfig(cfgRes.config);
       setRegisteredDevices(cfgRes.registeredDevices || []);
       setDefaultTopic(cfgRes.config.defaultTopic || 'all_users');
-      setFirebaseAppId(cfgRes.config.firebaseAppId || '');
+      setFirebaseProjectIdInput(
+        cfgRes.config.firebaseProjectId || (isCandyApp ? 'psychic-advantage-nsmzh' : '')
+      );
+      setFirebaseProjectNumberInput(
+        cfgRes.config.firebaseProjectNumber || (isCandyApp ? '663704095886' : '')
+      );
+      setFirebaseAppId(
+        cfgRes.config.firebaseAppId ||
+          (isCandyApp ? '1:663704095886:android:51917d3b7fb6839b798ddf' : '')
+      );
       if (!cfgRes.config.configured) {
         setShowCredentialsForm(true);
       }
@@ -153,7 +203,7 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
     } finally {
       setLoading(false);
     }
-  }, [appId, pushToast]);
+  }, [appId, isCandyApp, pushToast]);
 
   useEffect(() => {
     void loadPushState();
@@ -186,6 +236,8 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
         body: JSON.stringify({
           serviceAccountJson: serviceAccountJsonText.trim() || undefined,
           defaultTopic: defaultTopic.trim() || 'all_users',
+          firebaseProjectId: firebaseProjectIdInput.trim() || undefined,
+          firebaseProjectNumber: firebaseProjectNumberInput.trim() || undefined,
           firebaseAppId: firebaseAppId.trim() || undefined,
         }),
       });
@@ -273,6 +325,40 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
     }
   };
 
+  const handleScreenSelect = (nextScreen: string) => {
+    setScreen(nextScreen);
+    if (!nextScreen) {
+      if (deepLink.startsWith('candymindmatch://')) {
+        setDeepLink('');
+      }
+      setLevel('');
+      return;
+    }
+    if (nextScreen === 'notifications') {
+      setAlsoPublishAnnouncement(true);
+    }
+    if (nextScreen === 'play') {
+      const targetLvl = level.trim() || '1';
+      if (!level.trim()) setLevel(targetLvl);
+      if (!deepLink || deepLink.startsWith('candymindmatch://')) {
+        setDeepLink(`candymindmatch://play/${targetLvl}`);
+      }
+    } else {
+      setLevel('');
+      if (!deepLink || deepLink.startsWith('candymindmatch://')) {
+        setDeepLink(`candymindmatch://${nextScreen}`);
+      }
+    }
+  };
+
+  const handleLevelChange = (nextLevel: string) => {
+    setLevel(nextLevel);
+    if (screen === 'play' && (!deepLink || deepLink.startsWith('candymindmatch://'))) {
+      const trimmed = nextLevel.trim();
+      setDeepLink(trimmed ? `candymindmatch://play/${trimmed}` : 'candymindmatch://play');
+    }
+  };
+
   const handleSendPush = async (e: React.FormEvent) => {
     e.preventDefault();
     setSendingPush(true);
@@ -284,7 +370,13 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
           title,
           body: bodyText,
           imageUrl: imageUrl.trim() || undefined,
+          channelId,
+          payloadMode,
+          screen: screen || undefined,
+          level: screen === 'play' && level.trim() ? level.trim() : undefined,
           deepLink: deepLink.trim() || undefined,
+          url: externalUrl.trim() || undefined,
+          alsoPublishAnnouncement,
           targetType,
           topic:
             targetType === 'topic'
@@ -302,13 +394,22 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
       if (res.ok) {
         pushToast({
           type: 'success',
-          title: 'Push notification delivered via FCM HTTP v1',
+          title: res.announcementId
+            ? 'Push delivered via FCM v1 & synced to In-App Inbox'
+            : 'Push notification delivered via FCM HTTP v1',
           description: `Message ID: ${res.result.messageId}`,
         });
         setTitle('');
         setBodyText('');
         setImageUrl('');
+        setScreen('');
+        setLevel('');
         setDeepLink('');
+        setExternalUrl('');
+        setAlsoPublishAnnouncement(false);
+        if (res.announcementId && onDataChanged) {
+          await onDataChanged();
+        }
       } else {
         pushToast({
           type: 'error',
@@ -439,13 +540,16 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
 
           <form onSubmit={handleSendPush} className="space-y-4 text-xs">
             <div className="space-y-1.5">
-              <label htmlFor="push-title" className="block font-medium text-slate-700 dark:text-slate-300">
-                Notification Title <span className="text-red-500">*</span>
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="push-title" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Notification Title <span className="text-red-500">*</span>
+                </label>
+                <span className="font-mono text-[10px] text-slate-400">{title.length}/100</span>
+              </div>
               <input
                 id="push-title"
                 required
-                maxLength={120}
+                maxLength={100}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g. Daily Bonus Ready! Claim 200 Coins"
@@ -454,14 +558,17 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="push-body" className="block font-medium text-slate-700 dark:text-slate-300">
-                Notification Text <span className="text-red-500">*</span>
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="push-body" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Notification Text <span className="text-red-500">*</span>
+                </label>
+                <span className="font-mono text-[10px] text-slate-400">{bodyText.length}/500</span>
+              </div>
               <textarea
                 id="push-body"
                 required
                 rows={3}
-                maxLength={1000}
+                maxLength={500}
                 value={bodyText}
                 onChange={(e) => setBodyText(e.target.value)}
                 placeholder="Write the message your players will see on their phone lock screen..."
@@ -469,37 +576,161 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
               />
             </div>
 
+            {/* Channel & Delivery Payload Structure */}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <label htmlFor="push-image-url" className="flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
-                  <ImageIcon className="h-3.5 w-3.5 text-slate-400" />
-                  Image URL (Optional HTTPS)
+                <label htmlFor="push-channel-id" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Android Channel ID
                 </label>
-                <input
-                  id="push-image-url"
-                  type="url"
-                  value={imageUrl}
-                  onChange={(e) => {
-                    setImageUrl(e.target.value);
-                    setPreviewImgFailed(false);
-                  }}
-                  placeholder="https://example.com/banner.png"
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
+                <select
+                  id="push-channel-id"
+                  value={channelId}
+                  onChange={(e) =>
+                    setChannelId(
+                      e.target.value === 'candy_mind_match_general'
+                        ? 'candy_mind_match_general'
+                        : 'candy_mind_match_alerts'
+                    )
+                  }
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="candy_mind_match_alerts">candy_mind_match_alerts (High Priority)</option>
+                  <option value="candy_mind_match_general">candy_mind_match_general (General)</option>
+                </select>
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="push-deep-link" className="flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
-                  <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
-                  Deep Link (Optional)
+                <label htmlFor="push-payload-mode" className="block font-medium text-slate-700 dark:text-slate-300">
+                  FCM Payload Mode
                 </label>
-                <input
-                  id="push-deep-link"
-                  value={deepLink}
-                  onChange={(e) => setDeepLink(e.target.value)}
-                  placeholder="candymindmatch://store or https://..."
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
+                <select
+                  id="push-payload-mode"
+                  value={payloadMode}
+                  onChange={(e) =>
+                    setPayloadMode(
+                      e.target.value === 'data_only' ? 'data_only' : 'notification_and_data'
+                    )
+                  }
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="notification_and_data">Notification + Data (Foreground &amp; Tray)</option>
+                  <option value="data_only">Data-Only (HIGH Android Priority)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Navigation & Deep Link Controls */}
+            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  Tap Navigation &amp; Deep Link (<code className="font-mono text-[10px]">data.*</code>)
+                </span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  screen · level · deep_link · url
+                </span>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor="push-screen" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    Target Screen (<code>data.screen</code>)
+                  </label>
+                  <select
+                    id="push-screen"
+                    value={screen}
+                    onChange={(e) => handleScreenSelect(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    {SCREEN_OPTIONS.map((opt) => (
+                      <option key={opt.value || 'default'} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {screen === 'play' ? (
+                  <div className="space-y-1">
+                    <label htmlFor="push-level" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      Target Level (<code>data.level</code>, 1–30)
+                    </label>
+                    <input
+                      id="push-level"
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={level}
+                      onChange={(e) => handleLevelChange(e.target.value)}
+                      placeholder="1 to 30"
+                      className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <label htmlFor="push-deep-link" className="flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      <ExternalLink className="h-3 w-3 text-slate-400" />
+                      Deep Link (<code>data.deep_link</code>)
+                    </label>
+                    <input
+                      id="push-deep-link"
+                      value={deepLink}
+                      onChange={(e) => setDeepLink(e.target.value)}
+                      placeholder="candymindmatch://daily_rewards"
+                      className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {screen === 'play' && (
+                <div className="space-y-1">
+                  <label htmlFor="push-deep-link" className="flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    <ExternalLink className="h-3 w-3 text-slate-400" />
+                    Deep Link (<code>data.deep_link</code>)
+                  </label>
+                  <input
+                    id="push-deep-link"
+                    value={deepLink}
+                    onChange={(e) => setDeepLink(e.target.value)}
+                    placeholder="candymindmatch://play/5"
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor="push-image-url" className="flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    <ImageIcon className="h-3 w-3 text-slate-400" />
+                    Rich Image URL (HTTPS, &le; 2 MB)
+                  </label>
+                  <input
+                    id="push-image-url"
+                    type="url"
+                    value={imageUrl}
+                    onChange={(e) => {
+                      setImageUrl(e.target.value);
+                      setPreviewImgFailed(false);
+                    }}
+                    placeholder="https://cdn.example.com/banner.png"
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="push-external-url" className="flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    <ExternalLink className="h-3 w-3 text-slate-400" />
+                    External Web URL (<code>data.url</code>, HTTPS)
+                  </label>
+                  <input
+                    id="push-external-url"
+                    type="url"
+                    value={externalUrl}
+                    onChange={(e) => setExternalUrl(e.target.value)}
+                    placeholder="https://play.google.com/store/apps/..."
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
               </div>
             </div>
 
@@ -536,7 +767,7 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
                   <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
                     {config?.defaultTopic || 'all_users'}
                   </span>
-                  . Make sure your Android app subscribes users to this topic.
+                  . Every app instance subscribes on startup, token refresh, reconnect, and Re-sync FCM.
                 </p>
               )}
 
@@ -561,7 +792,7 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
                   {registeredDevices.length > 0 && (
                     <div className="space-y-1">
                       <label htmlFor="push-saved-device" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                        Select Registered Device Token (from SDK)
+                        Select Registered Device Token (from Heartbeat / SDK)
                       </label>
                       <select
                         id="push-saved-device"
@@ -574,7 +805,15 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
                         <option value="">-- Choose a registered device or paste manually below --</option>
                         {registeredDevices.map((dev) => (
                           <option key={dev.token} value={dev.token}>
-                            {dev.deviceModel || dev.platform} {dev.externalUserId ? `(${dev.externalUserId})` : ''} · {dev.tokenPreview}
+                            {dev.deviceModel || dev.platform}
+                            {dev.appVersion ? ` v${dev.appVersion}` : ''}
+                            {dev.fcmTopic ? ` [${dev.fcmTopic}]` : ''}
+                            {dev.notificationsGranted === true
+                              ? ' · Allowed'
+                              : dev.notificationsGranted === false
+                                ? ' · Blocked'
+                                : ''}
+                            {dev.trigger ? ` (${dev.trigger})` : ''} · {dev.tokenPreview}
                           </option>
                         ))}
                       </select>
@@ -597,12 +836,32 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
               )}
             </div>
 
+            {/* In-App Notifications Inbox Sync */}
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={alsoPublishAnnouncement}
+                onChange={(e) => setAlsoPublishAnnouncement(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+              />
+              <span>
+                <span className="font-semibold">Also publish to In-App Announcements Inbox</span>
+                <span className="block text-slate-500 dark:text-slate-400">
+                  Keeps <code className="font-mono text-[10px]">/api/v1/sdk/announcements</code> &amp;{' '}
+                  <code className="font-mono text-[10px]">/api/v1/sdk/data/app_announcements</code> synced when players open the inbox.
+                </span>
+              </span>
+            </label>
+
             {/* Live Notification Preview */}
-            {(title.trim() || bodyText.trim() || imageUrl.trim()) && (
+            {(title.trim() || bodyText.trim() || imageUrl.trim() || screen || deepLink.trim() || externalUrl.trim()) && (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-                <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Android Notification Preview
-                </p>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Android Notification Preview
+                  </p>
+                  <span className="font-mono text-[10px] text-slate-400">{channelId}</span>
+                </div>
                 <div className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <p className="text-[10px] font-medium text-slate-500">{appName} · now</p>
@@ -612,9 +871,16 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
                     <p className="line-clamp-2 text-[11px] text-slate-600 dark:text-slate-400">
                       {bodyText || 'Notification body preview...'}
                     </p>
-                    {deepLink.trim() && (
+                    {(screen || deepLink.trim() || externalUrl.trim()) && (
                       <p className="truncate pt-1 font-mono text-[10px] text-blue-600 dark:text-blue-400">
-                        Opens: {deepLink}
+                        Opens:{' '}
+                        {[
+                          screen ? `screen=${screen}${level ? ` level=${level}` : ''}` : '',
+                          deepLink.trim(),
+                          externalUrl.trim(),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </p>
                     )}
                   </div>
@@ -692,14 +958,25 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500">Firebase Project ID</span>
               <span className="font-mono text-slate-800 dark:text-slate-200">
-                {config?.projectId || config?.firebaseProjectId || 'Not set'}
+                {config?.projectId || config?.firebaseProjectId || (isCandyApp ? 'psychic-advantage-nsmzh' : 'Not set')}
               </span>
             </div>
-            {config?.firebaseAppId && (
+            {(config?.firebaseProjectNumber || isCandyApp) && (
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500">Firebase App ID</span>
-                <span className="max-w-[200px] truncate font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                  {config.firebaseAppId}
+                <span className="text-slate-500">Project Number</span>
+                <span className="font-mono text-slate-800 dark:text-slate-200">
+                  {config?.firebaseProjectNumber || (isCandyApp ? '663704095886' : '')}
+                </span>
+              </div>
+            )}
+            {(config?.firebaseAppId || isCandyApp) && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="shrink-0 text-slate-500">Firebase App ID</span>
+                <span
+                  title={config?.firebaseAppId || (isCandyApp ? '1:663704095886:android:51917d3b7fb6839b798ddf' : '')}
+                  className="max-w-[215px] truncate font-mono text-[11px] text-slate-700 dark:text-slate-300"
+                >
+                  {config?.firebaseAppId || (isCandyApp ? '1:663704095886:android:51917d3b7fb6839b798ddf' : '')}
                 </span>
               </div>
             )}
@@ -754,7 +1031,7 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
                 placeholder={
                   isConfigured
                     ? 'Leave blank to keep existing Service Account key, or paste a new Firebase Service Account JSON to replace...'
-                    : '{"type": "service_account", "project_id": "...", "client_email": "...", "private_key": "-----BEGIN PRIVATE KEY-----..."}'
+                    : '{"type": "service_account", "project_id": "psychic-advantage-nsmzh", "client_email": "...", "private_key": "-----BEGIN PRIVATE KEY-----..."}'
                 }
                 className="w-full rounded-lg border border-slate-200 bg-white p-2.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
@@ -773,17 +1050,30 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
                   />
                 </div>
                 <div className="space-y-1">
-                  <label htmlFor="push-firebase-app-id" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                    Firebase App ID (Optional)
+                  <label htmlFor="push-firebase-project-number" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    Project Number
                   </label>
                   <input
-                    id="push-firebase-app-id"
-                    value={firebaseAppId}
-                    onChange={(e) => setFirebaseAppId(e.target.value)}
-                    placeholder="1:123456:android:abc..."
+                    id="push-firebase-project-number"
+                    value={firebaseProjectNumberInput}
+                    onChange={(e) => setFirebaseProjectNumberInput(e.target.value)}
+                    placeholder="663704095886"
                     className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="push-firebase-app-id" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  Firebase Android App ID
+                </label>
+                <input
+                  id="push-firebase-app-id"
+                  value={firebaseAppId}
+                  onChange={(e) => setFirebaseAppId(e.target.value)}
+                  placeholder="1:663704095886:android:51917d3b7fb6839b798ddf"
+                  className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -847,15 +1137,15 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
               <Smartphone className="h-3.5 w-3.5 text-slate-500" />
               <span>Android Client Sync</span>
             </div>
-            Subscribe devices to{' '}
+            Subscribes to{' '}
             <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[10px] dark:bg-slate-800">
-              subscribeToTopic(&quot;{config?.defaultTopic || 'all_users'}&quot;)
+              {config?.defaultTopic || 'all_users'}
             </code>{' '}
-            for All Users pushes, or send{' '}
+            and syncs <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[10px] dark:bg-slate-800">metadata.fcm_token</code> via{' '}
             <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[10px] dark:bg-slate-800">
-              POST /api/v1/sdk/push/register
+              POST /api/v1/sdk/heartbeat
             </code>{' '}
-            to register device tokens here.
+            or <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[10px] dark:bg-slate-800">/api/v1/sdk/push/register</code>.
           </div>
         </section>
       </div>
@@ -919,12 +1209,34 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
                           : `${item.targetType}:${item.targetValue}`}
                       </span>
                     </span>
+                    {item.channelId && (
+                      <span>
+                        Channel: <span className="font-mono">{item.channelId}</span>
+                      </span>
+                    )}
+                    {item.screen && (
+                      <span>
+                        Screen:{' '}
+                        <span className="font-mono">
+                          {item.screen}
+                          {item.level ? `#${item.level}` : ''}
+                        </span>
+                      </span>
+                    )}
                     {item.deepLink && (
                       <span>
                         Deep link: <span className="font-mono">{item.deepLink}</span>
                       </span>
                     )}
+                    {item.externalUrl && (
+                      <span>
+                        URL: <span className="font-mono">{item.externalUrl}</span>
+                      </span>
+                    )}
                     {item.imageUrl && <span>Image attached</span>}
+                    {item.announcementId && (
+                      <span className="text-blue-600 dark:text-blue-400">Synced to Inbox</span>
+                    )}
                   </div>
                   {item.status === 'delivered' && item.fcmMessageId && (
                     <p className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">

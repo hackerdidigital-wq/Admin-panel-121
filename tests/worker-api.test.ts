@@ -1291,3 +1291,54 @@ test('Shayari App Lifecycle (Add, Categorize, Edit, Publish, SDK Filter, Delete)
     close();
   }
 });
+
+test('Concurrent cold-start auth requests and aborted D1 bootstrap do not leak cross-request promises on login', async () => {
+  const { d1, raw } = createLocalD1Database(':memory:');
+  try {
+    let failFirstPrepare = true;
+    const flakyD1: typeof d1 = {
+      prepare(q: string) {
+        if (failFirstPrepare) {
+          failFirstPrepare = false;
+          throw new Error('Simulated aborted request I/O context');
+        }
+        return d1.prepare(q);
+      },
+      batch(stmts) {
+        return d1.batch(stmts);
+      },
+      exec(q: string) {
+        return d1.exec(q);
+      },
+    };
+    const env: WorkerEnv = { DB: flakyD1, APP_ENV: 'test' };
+
+    // Request 1 fails mid-bootstrap; Request 2 & 3 start concurrently in their own request contexts
+    const [r1, r2, r3] = await Promise.all([
+      apiCall(env, 'GET', '/api/auth/status'),
+      apiCall(env, 'GET', '/api/auth/status'),
+      apiCall(env, 'GET', '/api/auth/status'),
+    ]);
+    assert.equal(r1.status, 503);
+    assert.equal(r2.status, 200);
+    assert.equal(r3.status, 200);
+
+    // Setup and immediate Administrator Sign-In succeed cleanly
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(setupRes.status, 201);
+
+    const loginRes = await apiCall(env, 'POST', '/api/auth/login', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = extractCookieValue(loginRes);
+    assert.ok(cookie.startsWith('aegis_session='));
+
+    const sessionRes = await apiCall(env, 'GET', '/api/auth/session', { cookie });
+    assert.equal(sessionRes.status, 200);
+  } finally {
+    raw.close();
+  }
+});

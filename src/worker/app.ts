@@ -186,7 +186,7 @@ export async function handleApiRequest(
     if (executionCtx && typeof executionCtx.waitUntil === 'function') {
       executionCtx.waitUntil(telemetryPromise);
     } else {
-      void telemetryPromise;
+      await telemetryPromise;
     }
   }
 

@@ -22,7 +22,12 @@ import {
   formatBrandingForSdk,
   withAppBrandingSettings,
 } from '../../lib/appBranding.ts';
-import { withUpsertedPushDeviceToken } from '../../lib/pushNotifications.ts';
+import {
+  extractPublicPushConfig,
+  extractRegisteredPushTokens,
+  sanitizeTopicName,
+  withUpsertedPushDeviceToken,
+} from '../../lib/pushNotifications.ts';
 import {
   DEDICATED_AD_CONTROL_KEY_SET,
   deriveAppNameFromPackage,
@@ -420,6 +425,8 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       namespace?: string;
       version_name?: string;
       versionName?: string;
+      app_version?: string;
+      appVersion?: string;
       version_code?: number | string;
       versionCode?: number | string;
       platform?: string;
@@ -451,6 +458,15 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       manufacturer?: string;
       fcm_token?: string;
       fcmToken?: string;
+      fcm_topic?: string;
+      fcmTopic?: string;
+      notifications_granted?: boolean;
+      notificationsGranted?: boolean;
+      external_user_id?: string;
+      externalUserId?: string;
+      user_id?: string;
+      device_id?: string;
+      metadata?: Record<string, unknown>;
       payload?: Record<string, unknown>;
     }>(ctx.request);
 
@@ -522,7 +538,12 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     }
 
     const versionName = sanitizeText(
-      body.version_name ?? body.versionName ?? ctx.request.headers.get('x-app-version-name') ?? '',
+      body.version_name ??
+        body.versionName ??
+        body.app_version ??
+        body.appVersion ??
+        ctx.request.headers.get('x-app-version-name') ??
+        '',
       40
     );
     const rawVerCode = Number(
@@ -549,6 +570,10 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     );
     const clientScreen = sanitizeText(body.screen, 80);
     const clientTrigger = sanitizeText(body.trigger, 80);
+    const metadataObj =
+      body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+        ? body.metadata
+        : {};
     const payloadObj =
       body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
         ? body.payload
@@ -561,9 +586,10 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
 
     // Auto-register first-time valid Android/client app by package_name safely
     if (!app) {
+      const isCandy = normalizedPkg === 'com.cyberking.candymindmatch';
       const displayName =
         sanitizeText(body.app_name || body.name || '', 120) ||
-        deriveAppNameFromPackage(normalizedPkg);
+        (isCandy ? 'Candy Mind Match' : deriveAppNameFromPackage(normalizedPkg));
       const baseSlug = slugify(normalizedPkg.replace(/\./g, '-')) || `app-${Date.now()}`;
       const existingSlug = await ctx.db
         .select({ id: connectedApps.id })
@@ -573,7 +599,9 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       const slug = existingSlug.length > 0 ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug;
       const appUid = generateUid('app');
       const webhookSecret = `whsec_${generateSessionToken().slice(0, 32)}`;
-      const backendNamespace = buildBackendNamespace(slug, appUid);
+      const backendNamespace = isCandy
+        ? 'ns_atlas_android_app_a252cf'
+        : buildBackendNamespace(slug, appUid);
 
       const discovery = inspectAppSpecification({
         name: displayName,
@@ -582,9 +610,18 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         integrationMode: 'aegis_managed',
       });
 
-      const fbProjectRaw = body.firebase_project_id ?? body.firebaseProjectId;
-      const fbAppRaw = body.firebase_app_id ?? body.firebaseAppId;
-      const fbNumRaw = body.firebase_project_number ?? body.firebaseProjectNumber;
+      const fbProjectRaw =
+        body.firebase_project_id ??
+        body.firebaseProjectId ??
+        (isCandy ? 'psychic-advantage-nsmzh' : undefined);
+      const fbAppRaw =
+        body.firebase_app_id ??
+        body.firebaseAppId ??
+        (isCandy ? '1:663704095886:android:51917d3b7fb6839b798ddf' : undefined);
+      const fbNumRaw =
+        body.firebase_project_number ??
+        body.firebaseProjectNumber ??
+        (isCandy ? '663704095886' : undefined);
       const fbBucketRaw = body.firebase_storage_bucket ?? body.firebaseStorageBucket;
       const fbProject = validateFirebaseProjectId(fbProjectRaw);
       const fbApp = validateFirebaseAppId(fbAppRaw);
@@ -592,11 +629,11 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       const fbBucket = validateFirebaseStorageBucket(fbBucketRaw);
       const initialSettings = withConnectionSettings(
         {
-          lastClientVersionName: versionName || '1.0.0',
-          lastClientVersionCode: versionCode,
+          lastClientVersionName: versionName || (isCandy ? '1.2.0' : '1.0.0'),
+          lastClientVersionCode: versionCode || (isCandy ? 11 : 1),
         },
         {
-          versionCode: parseVersionCode(versionCode, 1),
+          versionCode: parseVersionCode(versionCode, isCandy ? 11 : 1),
           connectionConfig: {
             firebase_project_id: fbProject.error ? undefined : fbProject.value || undefined,
             firebase_app_id: fbApp.error ? undefined : fbApp.value || undefined,
@@ -692,13 +729,90 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     ctx.sdkAppId = app.id;
     const effectivePkg = normalizedPkg || app.packageName || app.packageOrDomain;
 
+    const fcmToken = sanitizeText(
+      metadataObj.fcm_token ??
+        metadataObj.fcmToken ??
+        body.fcm_token ??
+        body.fcmToken ??
+        payloadObj.fcm_token ??
+        payloadObj.fcmToken ??
+        '',
+      500
+    );
+    const hasValidFcmToken = fcmToken.length >= 20 && !/\s/.test(fcmToken);
+    const fcmTopic = sanitizeTopicName(
+      metadataObj.fcm_topic ??
+        metadataObj.fcmTopic ??
+        body.fcm_topic ??
+        body.fcmTopic ??
+        payloadObj.fcm_topic ??
+        payloadObj.fcmTopic,
+      ''
+    );
+    const rawNotifGranted =
+      metadataObj.notifications_granted ??
+      metadataObj.notificationsGranted ??
+      body.notifications_granted ??
+      body.notificationsGranted ??
+      payloadObj.notifications_granted ??
+      payloadObj.notificationsGranted;
+    const notificationsGranted =
+      typeof rawNotifGranted === 'boolean'
+        ? rawNotifGranted
+        : rawNotifGranted === 'true' || rawNotifGranted === 1
+          ? true
+          : rawNotifGranted === 'false' || rawNotifGranted === 0
+            ? false
+            : undefined;
+    const extUserId = sanitizeText(
+      metadataObj.external_user_id ??
+        metadataObj.user_id ??
+        metadataObj.device_id ??
+        body.external_user_id ??
+        body.externalUserId ??
+        body.user_id ??
+        body.device_id ??
+        payloadObj.device_id ??
+        '',
+      120
+    );
+
+    const sanitizedMetadata: Record<string, unknown> = {};
+    for (const [mk, mv] of Object.entries(metadataObj).slice(0, 30)) {
+      const safeKey = mk.trim().slice(0, 64);
+      if (!safeKey || safeKey === '__proto__' || safeKey === 'constructor' || safeKey === 'prototype') {
+        continue;
+      }
+      if (typeof mv === 'boolean' || (typeof mv === 'number' && Number.isFinite(mv))) {
+        sanitizedMetadata[safeKey] = mv;
+      } else if (typeof mv === 'string') {
+        sanitizedMetadata[safeKey] = sanitizeText(mv, 500);
+      }
+    }
+    if (hasValidFcmToken) sanitizedMetadata.fcm_token = fcmToken;
+    if (fcmTopic) sanitizedMetadata.fcm_topic = fcmTopic;
+    if (notificationsGranted !== undefined) {
+      sanitizedMetadata.notifications_granted = notificationsGranted;
+    }
+
     const topDevice = sanitizeText(
-      body.device_model ?? body.deviceModel ?? body.device ?? body.device_name,
+      body.device_model ??
+        body.deviceModel ??
+        body.device ??
+        body.device_name ??
+        metadataObj.device_model ??
+        metadataObj.deviceModel,
       100
     );
-    const topOs = sanitizeText(body.os_version ?? body.osVersion ?? body.android_version, 60);
-    const topManufacturer = sanitizeText(body.manufacturer, 60);
+    const topOs = sanitizeText(
+      body.os_version ?? body.osVersion ?? body.android_version ?? metadataObj.os_version,
+      60
+    );
+    const topManufacturer = sanitizeText(body.manufacturer ?? metadataObj.manufacturer, 60);
     const mergedPayload: Record<string, unknown> = { ...payloadObj };
+    if (Object.keys(sanitizedMetadata).length > 0) {
+      mergedPayload.metadata = sanitizedMetadata;
+    }
     if (topDevice && !mergedPayload.device_model && !mergedPayload.deviceModel) {
       mergedPayload.device_model = topDevice;
     }
@@ -712,6 +826,11 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     if (clientScreen) mergedPayload.screen = clientScreen;
     if (clientTrigger) mergedPayload.trigger = clientTrigger;
     if (typeof body.is_online === 'boolean') mergedPayload.is_online = body.is_online;
+    if (hasValidFcmToken) mergedPayload.fcm_token = fcmToken;
+    if (fcmTopic) mergedPayload.fcm_topic = fcmTopic;
+    if (notificationsGranted !== undefined) {
+      mergedPayload.notifications_granted = notificationsGranted;
+    }
     if (body.firebase_project_id ?? body.firebaseProjectId) {
       mergedPayload.firebase_project_id = sanitizeText(
         body.firebase_project_id ?? body.firebaseProjectId,
@@ -741,27 +860,44 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       })
       .returning();
 
-    const fcmToken = sanitizeText(body.fcm_token || body.fcmToken || '', 500);
-    const hasValidFcmToken = fcmToken.length >= 20 && !/\s/.test(fcmToken);
+    let finalSettings: Record<string, unknown> = {
+      ...((app.settingsJson as Record<string, unknown>) || {}),
+    };
 
     if (!registered) {
-      let nextSettings: Record<string, unknown> = {
-        ...((app.settingsJson as Record<string, unknown>) || {}),
+      finalSettings = {
+        ...finalSettings,
         lastClientVersionName: versionName || app.currentVersion,
         lastClientVersionCode: versionCode,
         lastClientPlatform: platform,
         lastClientDeviceModel: deviceInfo.device_model,
         lastClientOsVersion: deviceInfo.os_version,
       };
-      if (hasValidFcmToken) {
-        nextSettings = withUpsertedPushDeviceToken(nextSettings, {
-          token: fcmToken,
-          platform,
-          appVersion: versionName || app.currentVersion,
-          deviceModel: deviceInfo.device_model || undefined,
-          updatedAt: lastSeenDate.toISOString(),
-        });
-      }
+    }
+
+    if (notificationsGranted !== undefined) {
+      finalSettings.lastNotificationsGranted = notificationsGranted;
+    }
+    if (fcmTopic) {
+      finalSettings.lastFcmTopic = fcmTopic;
+    }
+
+    if (hasValidFcmToken) {
+      finalSettings = withUpsertedPushDeviceToken(finalSettings, {
+        token: fcmToken,
+        externalUserId: extUserId || undefined,
+        platform,
+        appVersion: versionName || app.currentVersion,
+        deviceModel: deviceInfo.device_model || undefined,
+        fcmTopic: fcmTopic || undefined,
+        notificationsGranted,
+        trigger: heartbeatEvent,
+        topics: fcmTopic ? [fcmTopic] : undefined,
+        updatedAt: lastSeenDate.toISOString(),
+      });
+    }
+
+    if (!registered || hasValidFcmToken || notificationsGranted !== undefined || fcmTopic) {
       const nextHealth =
         heartbeatStatus === 'error' || heartbeatStatus === 'degraded' || heartbeatStatus === 'critical'
           ? 'degraded'
@@ -779,7 +915,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
           lastHeartbeatAt: lastSeenDate,
           healthStatus: nextHealth,
           syncStatus: 'verified',
-          settingsJson: nextSettings,
+          settingsJson: finalSettings,
           updatedAt: new Date(),
         })
         .where(eq(connectedApps.id, app.id))
@@ -805,6 +941,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       .catch(() => {});
 
     const hb = insertedHb[0];
+    const publicPushCfg = extractPublicPushConfig(finalSettings);
 
     return jsonResponse(
       {
@@ -830,6 +967,12 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
           user_agent: cleanUa,
           last_seen_at: new Date(hb.lastSeenAt).getTime(),
           last_seen_iso: new Date(hb.lastSeenAt).toISOString(),
+        },
+        fcm: {
+          token_saved: hasValidFcmToken,
+          fcm_topic: fcmTopic || publicPushCfg.defaultTopic || 'all_users',
+          notifications_granted: notificationsGranted ?? null,
+          registered_devices_count: extractRegisteredPushTokens(finalSettings).length,
         },
         server_time: Date.now(),
       },

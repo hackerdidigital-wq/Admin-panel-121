@@ -2,7 +2,6 @@ import { generateUid } from '../lib/security.ts';
 import type { D1Database, D1PreparedStatement } from '../worker/types.ts';
 
 const bootstrappedDbs = new WeakSet<object>();
-const inflightBootstraps = new WeakMap<object, Promise<void>>();
 
 const REQUIRED_TABLES = [
   'roles',
@@ -1011,7 +1010,16 @@ async function ensureMultiAppColumnsAndIndexes(d1: D1Database): Promise<void> {
   }
 
   if (alterStmts.length > 0) {
-    await runStatementBatches(d1, alterStmts, 20);
+    for (const stmt of alterStmts) {
+      try {
+        await stmt.run();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+        if (!msg.includes('duplicate column')) {
+          throw err;
+        }
+      }
+    }
   }
   if (indexStmts.length > 0) {
     await runStatementBatches(d1, indexStmts, 20);
@@ -1099,18 +1107,11 @@ export function isSchemaBootstrapped(d1: D1Database): boolean {
 
 export async function ensureD1SchemaReady(d1: D1Database): Promise<void> {
   if (bootstrappedDbs.has(d1)) return;
-  let pending = inflightBootstraps.get(d1);
-  if (!pending) {
-    pending = runSchemaBootstrap(d1)
-      .then(() => {
-        bootstrappedDbs.add(d1);
-      })
-      .catch((err) => {
-        inflightBootstraps.delete(d1);
-        console.error('Failed to bootstrap D1 schema:', err);
-        throw err;
-      });
-    inflightBootstraps.set(d1, pending);
+  try {
+    await runSchemaBootstrap(d1);
+    bootstrappedDbs.add(d1);
+  } catch (err) {
+    console.error('Failed to bootstrap D1 schema:', err);
+    throw err;
   }
-  return pending;
 }

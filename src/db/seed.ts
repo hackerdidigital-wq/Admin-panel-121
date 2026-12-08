@@ -3,7 +3,6 @@ import { SYSTEM_PERMISSIONS, SYSTEM_ROLES } from '../lib/rbac.ts';
 import type { D1Database, D1PreparedStatement } from '../worker/types.ts';
 
 const seededDbs = new WeakSet<object>();
-const inflightSeeds = new WeakMap<object, Promise<void>>();
 
 async function runStatementBatches(
   d1: D1Database,
@@ -328,20 +327,24 @@ async function runStructuralSeed(d1: D1Database, defaultGithubRepo = ''): Promis
 
   if (Number(fastCheck?.support_tpl_count ?? 0) === 0) {
     const supportStmt = d1.prepare(
-      `INSERT INTO support_templates (title, category, body, created_at) VALUES (?, ?, ?, ?)`
+      `INSERT INTO support_templates (title, category, body, created_at)
+       SELECT ?, ?, ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM support_templates WHERE title = ?)`
     );
     batchOne.push(
       supportStmt.bind(
         'Initial Acknowledgment',
         'general',
         'Thank you for contacting Operations Support. We have received your request and are reviewing the details.',
-        nowMs
+        nowMs,
+        'Initial Acknowledgment'
       ),
       supportStmt.bind(
         'Resolution Confirmation',
         'general',
         'The requested change has been applied and verified. Please let us know if you need any further assistance.',
-        nowMs
+        nowMs,
+        'Resolution Confirmation'
       )
     );
   }
@@ -403,18 +406,11 @@ export async function ensureSystemSeeded(
   defaultGithubRepo = ''
 ): Promise<void> {
   if (seededDbs.has(d1)) return;
-  let pending = inflightSeeds.get(d1);
-  if (!pending) {
-    pending = runStructuralSeed(d1, defaultGithubRepo)
-      .then(() => {
-        seededDbs.add(d1);
-      })
-      .catch((err) => {
-        inflightSeeds.delete(d1);
-        console.error('Failed to seed structural system defaults:', err);
-        throw err;
-      });
-    inflightSeeds.set(d1, pending);
+  try {
+    await runStructuralSeed(d1, defaultGithubRepo);
+    seededDbs.add(d1);
+  } catch (err) {
+    console.error('Failed to seed structural system defaults:', err);
+    throw err;
   }
-  return pending;
 }

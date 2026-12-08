@@ -455,3 +455,309 @@ test('Push Notifications API routes save Firebase credentials without leaking se
     close();
   }
 });
+
+test('Candy Mind Match FCM payload validation supports channel_id, screen, level, url, length bounds, and data-only mode', () => {
+  // Title > 100 chars and body > 500 chars are rejected
+  const longTitle = validatePushDispatchInput({
+    title: 'A'.repeat(101),
+    body: 'Valid body text',
+    targetType: 'all_users',
+  });
+  assert.equal(longTitle.ok, false);
+
+  const longBody = validatePushDispatchInput({
+    title: 'Valid title',
+    body: 'B'.repeat(501),
+    targetType: 'all_users',
+  });
+  assert.equal(longBody.ok, false);
+
+  // Invalid level (<1 or >30) and invalid external URL are rejected
+  const badLevel = validatePushDispatchInput({
+    title: 'Play Level',
+    body: 'Jump straight into level 31',
+    screen: 'play',
+    level: '31',
+    targetType: 'all_users',
+  });
+  assert.equal(badLevel.ok, false);
+
+  const badExtUrl = validatePushDispatchInput({
+    title: 'External Promo',
+    body: 'Insecure link should fail',
+    url: 'https://127.0.0.1/promo',
+    targetType: 'all_users',
+  });
+  assert.equal(badExtUrl.ok, false);
+
+  // Valid play screen + level 12 + data_only mode
+  const playValidated = validatePushDispatchInput({
+    title: 'Challenge Ready',
+    body: 'Beat Level 12 for bonus stars!',
+    channelId: 'candy_mind_match_general',
+    screen: 'play',
+    level: 12,
+    deepLink: 'candymindmatch://play/12',
+    url: 'https://cyberking.example.com/events/level12',
+    payloadMode: 'data_only',
+    targetType: 'all_users',
+  });
+  assert.equal(playValidated.ok, true);
+  if (playValidated.ok) {
+    assert.equal(playValidated.value.channelId, 'candy_mind_match_general');
+    assert.equal(playValidated.value.screen, 'play');
+    assert.equal(playValidated.value.level, '12');
+    assert.equal(playValidated.value.externalUrl, 'https://cyberking.example.com/events/level12');
+    assert.equal(playValidated.value.payloadMode, 'data_only');
+
+    const dataOnlyPayload = buildFcmV1MessagePayload({
+      packageName: 'com.cyberking.candymindmatch',
+      title: playValidated.value.title,
+      body: playValidated.value.body,
+      targetType: playValidated.value.targetType,
+      targetValue: playValidated.value.resolvedTargetValue,
+      channelId: playValidated.value.channelId,
+      screen: playValidated.value.screen,
+      level: playValidated.value.level,
+      deepLink: playValidated.value.deepLink,
+      externalUrl: playValidated.value.externalUrl,
+      payloadMode: playValidated.value.payloadMode,
+    }) as { message: Record<string, unknown> };
+
+    assert.equal(dataOnlyPayload.message.notification, undefined);
+    assert.equal(dataOnlyPayload.message.topic, 'all_users');
+    assert.equal((dataOnlyPayload.message.android as Record<string, unknown>).priority, 'HIGH');
+    const data = dataOnlyPayload.message.data as Record<string, string>;
+    assert.equal(data.channel_id, 'candy_mind_match_general');
+    assert.equal(data.screen, 'play');
+    assert.equal(data.level, '12');
+    assert.equal(data.deep_link, 'candymindmatch://play/12');
+    assert.equal(data.url, 'https://cyberking.example.com/events/level12');
+  }
+
+  // Notification + data mode includes android.notification.channel_id
+  const notifPayload = buildFcmV1MessagePayload({
+    packageName: 'com.cyberking.candymindmatch',
+    title: 'Daily Reward Ready',
+    body: 'Claim your daily reward chest now.',
+    targetType: 'all_users',
+    targetValue: 'all_users',
+    channelId: 'candy_mind_match_alerts',
+    screen: 'daily_rewards',
+    deepLink: 'candymindmatch://daily_rewards',
+    payloadMode: 'notification_and_data',
+  }) as { message: Record<string, unknown> };
+
+  const android = notifPayload.message.android as {
+    priority: string;
+    notification: { channel_id: string };
+  };
+  assert.equal(android.priority, 'HIGH');
+  assert.equal(android.notification.channel_id, 'candy_mind_match_alerts');
+  assert.equal((notifPayload.message.data as Record<string, string>).screen, 'daily_rewards');
+});
+
+test('Candy Mind Match heartbeat syncs FCM metadata on auto-registration and push send syncs active announcements inbox', async () => {
+  const { env, close } = createTestEnv();
+  const originalFetch = globalThis.fetch;
+
+  try {
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(setupRes.status, 201);
+    const cookie = extractCookieValue(setupRes);
+    assert.ok(cookie);
+
+    // 1. First-time heartbeat auto-registers com.cyberking.candymindmatch AND saves metadata.fcm_token
+    const hbToken1 = 'fcm_candy_heartbeat_token_initial_1234567890abcdef';
+    const hbRes1 = await apiCall(env, 'POST', '/api/v1/sdk/heartbeat', {
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        app_version: '1.2.0',
+        version_code: 11,
+        device_model: 'Samsung Galaxy S24',
+        device_id: 'device_candy_001',
+        trigger: 'fcm_token_sync',
+        metadata: {
+          fcm_token: hbToken1,
+          fcm_topic: 'all_users',
+          notifications_granted: true,
+        },
+      },
+    });
+    assert.equal(hbRes1.status, 201);
+    const hbJson1 = (await hbRes1.json()) as {
+      ok: boolean;
+      registered: boolean;
+      package_name: string;
+      heartbeat: { appId: number; namespace: string };
+      fcm: { token_saved: boolean; fcm_topic: string; notifications_granted: boolean; registered_devices_count: number };
+    };
+    assert.equal(hbJson1.ok, true);
+    assert.equal(hbJson1.registered, true);
+    assert.equal(hbJson1.package_name, 'com.cyberking.candymindmatch');
+    assert.equal(hbJson1.heartbeat.namespace, 'ns_atlas_android_app_a252cf');
+    assert.equal(hbJson1.fcm.token_saved, true);
+    assert.equal(hbJson1.fcm.fcm_topic, 'all_users');
+    assert.equal(hbJson1.fcm.notifications_granted, true);
+    assert.equal(hbJson1.fcm.registered_devices_count, 1);
+
+    const appId = hbJson1.heartbeat.appId;
+
+    const autoWsRes = await apiCall(env, 'GET', `/api/apps/${appId}/workspace`, { cookie });
+    assert.equal(autoWsRes.status, 200);
+    const autoWsJson = (await autoWsRes.json()) as {
+      app: { name: string; backendNamespace: string };
+      pushConfig?: { firebaseProjectId: string; firebaseProjectNumber: string; firebaseAppId: string };
+    };
+    assert.equal(autoWsJson.app.name, 'Candy Mind Match');
+    assert.equal(autoWsJson.app.backendNamespace, 'ns_atlas_android_app_a252cf');
+    assert.equal(autoWsJson.pushConfig?.firebaseProjectId, 'psychic-advantage-nsmzh');
+    assert.equal(autoWsJson.pushConfig?.firebaseProjectNumber, '663704095886');
+    assert.equal(
+      autoWsJson.pushConfig?.firebaseAppId,
+      '1:663704095886:android:51917d3b7fb6839b798ddf'
+    );
+
+    // 2. Subsequent heartbeat with fcm_token_refresh updates the token & metadata
+    const hbToken2 = 'fcm_candy_heartbeat_token_refreshed_0987654321zyxwv';
+    const hbRes2 = await apiCall(env, 'POST', '/api/v1/sdk/heartbeat', {
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        app_version: '1.2.0',
+        version_code: 11,
+        device_model: 'Samsung Galaxy S24',
+        device_id: 'device_candy_001',
+        trigger: 'fcm_token_refresh',
+        metadata: {
+          fcm_token: hbToken2,
+          fcm_topic: 'all_users',
+          notifications_granted: false,
+        },
+      },
+    });
+    assert.equal(hbRes2.status, 200);
+    const hbJson2 = (await hbRes2.json()) as {
+      registered: boolean;
+      fcm: { token_saved: boolean; notifications_granted: boolean; registered_devices_count: number };
+    };
+    assert.equal(hbJson2.registered, false);
+    assert.equal(hbJson2.fcm.token_saved, true);
+    assert.equal(hbJson2.fcm.notifications_granted, false);
+    assert.equal(hbJson2.fcm.registered_devices_count, 2);
+
+    // 3. Configure Firebase project number, app ID, and Service Account JSON
+    const fixture = await generateTestServiceAccountFixture('psychic-advantage-nsmzh');
+    const cfgSaveRes = await apiCall(env, 'PUT', `/api/apps/${appId}/push/config`, {
+      cookie,
+      body: {
+        serviceAccountJson: JSON.stringify(fixture.serviceAccount),
+        defaultTopic: 'all_users',
+        firebaseProjectId: 'psychic-advantage-nsmzh',
+        firebaseProjectNumber: '663704095886',
+        firebaseAppId: '1:663704095886:android:51917d3b7fb6839b798ddf',
+      },
+    });
+    assert.equal(cfgSaveRes.status, 200);
+    const cfgJson = (await cfgSaveRes.json()) as {
+      config: {
+        configured: boolean;
+        firebaseProjectId: string;
+        firebaseProjectNumber: string;
+        firebaseAppId: string;
+      };
+      registeredDevices: Array<{
+        token: string;
+        fcmTopic?: string;
+        notificationsGranted?: boolean;
+        trigger?: string;
+      }>;
+    };
+    assert.equal(cfgJson.config.configured, true);
+    assert.equal(cfgJson.config.firebaseProjectId, 'psychic-advantage-nsmzh');
+    assert.equal(cfgJson.config.firebaseProjectNumber, '663704095886');
+    assert.equal(cfgJson.config.firebaseAppId, '1:663704095886:android:51917d3b7fb6839b798ddf');
+    assert.equal(cfgJson.registeredDevices[0].token, hbToken2);
+    assert.equal(cfgJson.registeredDevices[0].fcmTopic, 'all_users');
+    assert.equal(cfgJson.registeredDevices[0].notificationsGranted, false);
+    assert.equal(cfgJson.registeredDevices[0].trigger, 'fcm_token_refresh');
+
+    // 4. Send push notification synced to in-app notifications inbox & inspect FCM payload
+    const fcmRequests: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'mock_oauth_tok', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === 'https://fcm.googleapis.com/v1/projects/psychic-advantage-nsmzh/messages:send') {
+        fcmRequests.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({ name: 'projects/psychic-advantage-nsmzh/messages/0:candy12345' }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    const sendRes = await apiCall(env, 'POST', `/api/apps/${appId}/push/send`, {
+      cookie,
+      body: {
+        title: 'Holiday Candy Event',
+        body: 'Double stars across all 30 levels today!',
+        imageUrl: 'https://cdn.example.com/candy-event.png',
+        channelId: 'candy_mind_match_alerts',
+        screen: 'notifications',
+        deepLink: 'candymindmatch://notifications',
+        url: 'https://cyberking.example.com/holiday',
+        alsoPublishAnnouncement: true,
+        targetType: 'all_users',
+      },
+    });
+    assert.equal(sendRes.status, 200);
+    const sendJson = (await sendRes.json()) as { ok: boolean; announcementId: number | null };
+    assert.equal(sendJson.ok, true);
+    assert.equal(typeof sendJson.announcementId, 'number');
+
+    assert.equal(fcmRequests.length, 1);
+    const sentMsg = (fcmRequests[0] as { message: Record<string, unknown> }).message;
+    assert.equal(sentMsg.topic, 'all_users');
+    assert.equal((sentMsg.data as Record<string, string>).screen, 'notifications');
+    assert.equal((sentMsg.data as Record<string, string>).channel_id, 'candy_mind_match_alerts');
+    assert.equal((sentMsg.data as Record<string, string>).deep_link, 'candymindmatch://notifications');
+    assert.equal((sentMsg.data as Record<string, string>).url, 'https://cyberking.example.com/holiday');
+
+    // 5. Verify announcements endpoints expose the published alert with strict no-store headers
+    const annRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/announcements?package_name=com.cyberking.candymindmatch&active=1'
+    );
+    assert.equal(annRes.status, 200);
+    assert.equal(annRes.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, max-age=0');
+    const annJson = (await annRes.json()) as {
+      announcements: Array<{ id: number; title: string; body: string; action_url: string; actionType?: string }>;
+    };
+    assert.equal(annJson.announcements.some((a) => a.title === 'Holiday Candy Event'), true);
+
+    const dataAnnRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/data/app_announcements?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(dataAnnRes.status, 200);
+    assert.equal(dataAnnRes.headers.get('cache-control'), 'no-store, no-cache, must-revalidate, max-age=0');
+    const dataAnnJson = (await dataAnnRes.json()) as {
+      announcements: Array<{ title: string; active: number }>;
+      records: Array<{ title: string; active: number }>;
+    };
+    assert.equal(dataAnnJson.announcements.some((a) => a.title === 'Holiday Candy Event' && a.active === 1), true);
+    assert.equal(dataAnnJson.records.some((a) => a.title === 'Holiday Candy Event' && a.active === 1), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    close();
+  }
+});

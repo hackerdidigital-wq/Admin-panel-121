@@ -1,6 +1,21 @@
 import { extractFirebaseMetadata } from './packageSync.ts';
 
 export type PushTargetType = 'all_users' | 'topic' | 'token';
+export type PushPayloadMode = 'notification_and_data' | 'data_only';
+
+export const CANDY_PUSH_CHANNEL_IDS = [
+  'candy_mind_match_alerts',
+  'candy_mind_match_general',
+] as const;
+
+export const CANDY_NAVIGATION_SCREENS = [
+  'notifications',
+  'daily_rewards',
+  'levels',
+  'settings',
+  'home',
+  'play',
+] as const;
 
 export interface StoredPushFcmConfig {
   type: 'service_account';
@@ -19,6 +34,9 @@ export interface StoredPushDeviceToken {
   platform?: string;
   appVersion?: string;
   deviceModel?: string;
+  fcmTopic?: string;
+  notificationsGranted?: boolean;
+  trigger?: string;
   topics?: string[];
   updatedAt: string;
 }
@@ -28,6 +46,7 @@ export interface PublicPushConfig {
   provider: 'firebase-fcm-v1' | 'unconfigured';
   projectId: string;
   firebaseProjectId: string;
+  firebaseProjectNumber: string;
   firebaseAppId: string;
   clientEmailMasked: string;
   privateKeyId: string;
@@ -44,6 +63,12 @@ export interface PushDispatchInput {
   token?: string;
   imageUrl?: string;
   deepLink?: string;
+  channelId?: string;
+  screen?: string;
+  level?: string;
+  externalUrl?: string;
+  payloadMode?: PushPayloadMode;
+  alsoPublishAnnouncement?: boolean;
   isTest?: boolean;
 }
 
@@ -130,6 +155,66 @@ export function validateOptionalHttpsImageUrl(
   }
 }
 
+export function sanitizeChannelId(
+  raw: unknown,
+  fallback = 'candy_mind_match_alerts'
+): string {
+  const cleaned = cleanStr(raw, 64);
+  if (!cleaned) return fallback;
+  if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(cleaned)) return fallback;
+  return cleaned;
+}
+
+export function validateOptionalScreen(
+  raw: unknown
+): { ok: true; value: string } | { ok: false; error: string } {
+  const cleaned = cleanStr(raw, 60).toLowerCase();
+  if (!cleaned || cleaned === 'none') return { ok: true, value: '' };
+  if (!/^[a-z0-9_-]{1,60}$/.test(cleaned)) {
+    return {
+      ok: false,
+      error:
+        'Screen key must be lowercase alphanumeric/underscores (e.g. notifications, daily_rewards, levels, settings, home, play).',
+    };
+  }
+  return { ok: true, value: cleaned };
+}
+
+export function validateOptionalLevel(
+  raw: unknown
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { ok: true, value: '' };
+  }
+  const n = Number(String(raw).trim());
+  if (!Number.isInteger(n) || n < 1 || n > 30) {
+    return { ok: false, error: 'Level must be a whole number between 1 and 30.' };
+  }
+  return { ok: true, value: String(n) };
+}
+
+export function validateOptionalExternalHttpsUrl(
+  raw: unknown
+): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = cleanStr(raw, 600);
+  if (!trimmed) return { ok: true, value: '' };
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') {
+      return { ok: false, error: 'External URL must use https://.' };
+    }
+    if (isDisallowedPrivateHost(parsed.hostname)) {
+      return {
+        ok: false,
+        error: 'External URL hostname cannot point to a local or private network address.',
+      };
+    }
+    return { ok: true, value: parsed.toString() };
+  } catch {
+    return { ok: false, error: 'External URL must be a valid https:// URL.' };
+  }
+}
+
 export function validateOptionalDeepLink(
   raw: unknown
 ): { ok: true; value: string } | { ok: false; error: string } {
@@ -150,13 +235,13 @@ export function validateOptionalDeepLink(
     }
     return { ok: true, value: trimmed };
   } catch {
-    // Allow simple in-app route names like "store" or "daily_offer"
+    // Allow simple in-app route names like "store" or "daily_rewards"
     if (/^[a-zA-Z0-9_/?=&.-]{1,200}$/.test(trimmed)) {
       return { ok: true, value: trimmed };
     }
     return {
       ok: false,
-      error: 'Deep link must be an https:// URL, an app scheme (e.g. candymindmatch://store), or an in-app route.',
+      error: 'Deep link must be an https:// URL, an app scheme (e.g. candymindmatch://daily_rewards), or an in-app route.',
     };
   }
 }
@@ -292,12 +377,17 @@ export function extractRegisteredPushTokens(settingsJson: unknown): StoredPushDe
       const r = asRecord(entry);
       const token = cleanStr(r.token, 500);
       if (token.length < 20) return null;
+      const fcmTopic = sanitizeTopicName(r.fcmTopic ?? r.fcm_topic, '');
       return {
         token,
         externalUserId: cleanStr(r.externalUserId, 120) || undefined,
         platform: cleanStr(r.platform, 30) || undefined,
         appVersion: cleanStr(r.appVersion, 40) || undefined,
         deviceModel: cleanStr(r.deviceModel, 80) || undefined,
+        fcmTopic: fcmTopic || undefined,
+        notificationsGranted:
+          typeof r.notificationsGranted === 'boolean' ? r.notificationsGranted : undefined,
+        trigger: cleanStr(r.trigger, 80) || undefined,
         topics: Array.isArray(r.topics)
           ? r.topics.map((t) => sanitizeTopicName(t, '')).filter(Boolean).slice(0, 12)
           : undefined,
@@ -313,8 +403,31 @@ export function withUpsertedPushDeviceToken(
   entry: StoredPushDeviceToken
 ): Record<string, unknown> {
   const current = { ...asRecord(settingsJson) };
+  const prevEntry = extractRegisteredPushTokens(current).find((item) => item.token === entry.token);
   const existing = extractRegisteredPushTokens(current).filter((item) => item.token !== entry.token);
-  const nextList = [entry, ...existing].slice(0, 50);
+  const mergedTopics = Array.from(
+    new Set([
+      ...(entry.topics || []),
+      ...(entry.fcmTopic ? [entry.fcmTopic] : []),
+      ...(prevEntry?.topics || []),
+    ].filter(Boolean))
+  ).slice(0, 12);
+  const mergedEntry: StoredPushDeviceToken = {
+    token: entry.token,
+    externalUserId: entry.externalUserId ?? prevEntry?.externalUserId,
+    platform: entry.platform ?? prevEntry?.platform,
+    appVersion: entry.appVersion ?? prevEntry?.appVersion,
+    deviceModel: entry.deviceModel ?? prevEntry?.deviceModel,
+    fcmTopic: entry.fcmTopic ?? prevEntry?.fcmTopic,
+    notificationsGranted:
+      entry.notificationsGranted !== undefined
+        ? entry.notificationsGranted
+        : prevEntry?.notificationsGranted,
+    trigger: entry.trigger ?? prevEntry?.trigger,
+    topics: mergedTopics.length > 0 ? mergedTopics : undefined,
+    updatedAt: entry.updatedAt,
+  };
+  const nextList = [mergedEntry, ...existing].slice(0, 50);
   return {
     ...current,
     pushDeviceTokens: nextList,
@@ -337,6 +450,7 @@ export function extractPublicPushConfig(settingsJson: unknown): PublicPushConfig
     provider: stored ? 'firebase-fcm-v1' : 'unconfigured',
     projectId: stored?.projectId || fb.firebase_project_id || '',
     firebaseProjectId: fb.firebase_project_id || stored?.projectId || '',
+    firebaseProjectNumber: fb.firebase_project_number || '',
     firebaseAppId: fb.firebase_app_id || '',
     clientEmailMasked: stored ? maskServiceAccountEmail(stored.clientEmail) : '',
     privateKeyId: stored?.privateKeyId || '',
@@ -369,13 +483,19 @@ export function validatePushDispatchInput(
   raw: Record<string, unknown>,
   defaultTopic = 'all_users'
 ): { ok: true; value: PushDispatchInput & { resolvedTargetValue: string } } | { ok: false; error: string } {
-  const title = cleanStr(raw.title, 120);
-  const body = cleanStr(raw.body ?? raw.message ?? raw.text, 1000);
-  if (!title) {
+  const titleFull = cleanStr(raw.title, 200);
+  const bodyFull = cleanStr(raw.body ?? raw.message ?? raw.text, 1200);
+  if (!titleFull) {
     return { ok: false, error: 'Notification title is required.' };
   }
-  if (!body) {
+  if (titleFull.length > 100) {
+    return { ok: false, error: 'Notification title must be 100 characters or fewer.' };
+  }
+  if (!bodyFull) {
     return { ok: false, error: 'Notification text/message is required.' };
+  }
+  if (bodyFull.length > 500) {
+    return { ok: false, error: 'Notification text must be 500 characters or fewer.' };
   }
 
   const rawTargetType = cleanStr(raw.targetType ?? raw.target_type ?? 'all_users', 30).toLowerCase();
@@ -422,16 +542,54 @@ export function validatePushDispatchInput(
     return { ok: false, error: linkCheck.error };
   }
 
+  const screenCheck = validateOptionalScreen(
+    raw.screen ?? raw.destination ?? raw.route ?? raw.action_type ?? raw.actionType
+  );
+  if (!screenCheck.ok) {
+    return { ok: false, error: screenCheck.error };
+  }
+
+  const levelCheck = validateOptionalLevel(raw.level ?? raw.target_level ?? raw.targetLevel);
+  if (!levelCheck.ok) {
+    return { ok: false, error: levelCheck.error };
+  }
+
+  const extUrlCheck = validateOptionalExternalHttpsUrl(
+    raw.url ?? raw.externalUrl ?? raw.external_url
+  );
+  if (!extUrlCheck.ok) {
+    return { ok: false, error: extUrlCheck.error };
+  }
+
+  const channelId = sanitizeChannelId(
+    raw.channelId ?? raw.channel_id,
+    'candy_mind_match_alerts'
+  );
+  const rawMode = cleanStr(raw.payloadMode ?? raw.payload_mode, 40).toLowerCase();
+  const payloadMode: PushPayloadMode =
+    rawMode === 'data_only' || rawMode === 'data-only' ? 'data_only' : 'notification_and_data';
+
   return {
     ok: true,
     value: {
-      title,
-      body,
+      title: titleFull,
+      body: bodyFull,
       targetType,
       topic: topic || undefined,
       token: token || undefined,
       imageUrl: imgCheck.value || undefined,
       deepLink: linkCheck.value || undefined,
+      channelId,
+      screen: screenCheck.value || undefined,
+      level: levelCheck.value || undefined,
+      externalUrl: extUrlCheck.value || undefined,
+      payloadMode,
+      alsoPublishAnnouncement: Boolean(
+        raw.alsoPublishAnnouncement ??
+          raw.also_publish_announcement ??
+          raw.syncToAnnouncements ??
+          raw.sync_to_announcements
+      ),
       isTest: Boolean(raw.isTest ?? raw.is_test),
       resolvedTargetValue,
     },
@@ -446,28 +604,20 @@ export function buildFcmV1MessagePayload(params: {
   targetValue: string;
   imageUrl?: string;
   deepLink?: string;
+  channelId?: string;
+  screen?: string;
+  level?: string;
+  externalUrl?: string;
+  payloadMode?: PushPayloadMode;
   isTest?: boolean;
 }): Record<string, unknown> {
-  const notification: Record<string, string> = {
-    title: params.title,
-    body: params.body,
-  };
-  if (params.imageUrl) {
-    notification.image = params.imageUrl;
-  }
-
-  const androidNotification: Record<string, string> = {
-    title: params.title,
-    body: params.body,
-    sound: 'default',
-  };
-  if (params.imageUrl) {
-    androidNotification.image = params.imageUrl;
-  }
+  const channelId = sanitizeChannelId(params.channelId, 'candy_mind_match_alerts');
+  const payloadMode: PushPayloadMode = params.payloadMode === 'data_only' ? 'data_only' : 'notification_and_data';
 
   const data: Record<string, string> = {
     title: params.title,
     body: params.body,
+    channel_id: channelId,
     package_name: params.packageName,
     source: 'aegis_admin',
     is_test: params.isTest ? 'true' : 'false',
@@ -475,18 +625,45 @@ export function buildFcmV1MessagePayload(params: {
   if (params.imageUrl) {
     data.image_url = params.imageUrl;
   }
+  if (params.screen) {
+    data.screen = params.screen;
+  }
+  if (params.level) {
+    data.level = params.level;
+  }
   if (params.deepLink) {
     data.deep_link = params.deepLink;
   }
+  if (params.externalUrl) {
+    data.url = params.externalUrl;
+  }
 
-  const message: Record<string, unknown> = {
-    notification,
-    android: {
-      priority: 'HIGH',
-      notification: androidNotification,
-    },
-    data,
-  };
+  const message: Record<string, unknown> =
+    payloadMode === 'data_only'
+      ? {
+          android: {
+            priority: 'HIGH',
+          },
+          data,
+        }
+      : {
+          notification: {
+            title: params.title,
+            body: params.body,
+            ...(params.imageUrl ? { image: params.imageUrl } : {}),
+          },
+          android: {
+            priority: 'HIGH',
+            notification: {
+              title: params.title,
+              body: params.body,
+              channel_id: channelId,
+              sound: 'default',
+              ...(params.imageUrl ? { image: params.imageUrl } : {}),
+            },
+          },
+          data,
+        };
 
   if (params.targetType === 'token') {
     message.token = params.targetValue;
@@ -636,6 +813,11 @@ export async function sendFcmV1Notification(params: {
     targetValue: input.resolvedTargetValue,
     imageUrl: input.imageUrl,
     deepLink: input.deepLink,
+    channelId: input.channelId,
+    screen: input.screen,
+    level: input.level,
+    externalUrl: input.externalUrl,
+    payloadMode: input.payloadMode,
     isTest: input.isTest,
   });
 
