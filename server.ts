@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'node:http';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { getLocalD1Database } from './src/db/local-d1.ts';
@@ -25,6 +26,7 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  const httpServer = http.createServer(app);
 
   // Forward all /api/* requests through the exact Cloudflare Worker Web Request handler
   app.use('/api', express.raw({ type: '*/*', limit: '4mb' }), async (req, res) => {
@@ -81,8 +83,13 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: hmrDisabled ? false : { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -94,7 +101,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Aegis Enterprise Console (D1 SQLite / Worker runtime) listening on http://0.0.0.0:${PORT}`);
   });
 }
