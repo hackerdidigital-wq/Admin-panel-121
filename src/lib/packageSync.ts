@@ -3,6 +3,39 @@ import { sanitizeText } from './security.ts';
 const PACKAGE_NAME_REGEX = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_-]+)+$/;
 const RESERVED_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+export const CANDY_MIND_MATCH_PACKAGE = 'com.cyberking.candymindmatch';
+
+export const CANDY_MIND_MATCH_DEFAULTS = {
+  appName: 'Candy Mind Match',
+  packageName: CANDY_MIND_MATCH_PACKAGE,
+  namespace: 'ns_atlas_android_app_a252cf',
+  versionName: '1.2.0',
+  versionCode: 11,
+  minSupportedVersion: '1.2.0',
+  minSupportedVersionCode: 11,
+  forceUpdate: false,
+  publisherId: 'pub-7063091077618207',
+  admobAppId: 'ca-app-pub-7063091077618207~5069274987',
+  bannerAdUnitId: 'ca-app-pub-7063091077618207/1182321667',
+  interstitialAdUnitId: 'ca-app-pub-7063091077618207/2422930347',
+  playStoreUrl: 'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch',
+  firebaseProjectId: 'psychic-advantage-nsmzh',
+  firebaseAppId: '1:663704095886:android:51917d3b7fb6839b798ddf',
+  firebaseProjectNumber: '663704095886',
+} as const;
+
+export function resolveSafeForceUpdate(rawForceUpdate: boolean, storeUrl: string): boolean {
+  if (!rawForceUpdate) return false;
+  const trimmed = typeof storeUrl === 'string' ? storeUrl.trim() : '';
+  if (!trimmed.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export interface RemoteBannerConfig {
   id?: string;
   enabled: boolean;
@@ -880,6 +913,7 @@ export function extractAdControls(
     adsEnabled?: boolean;
     admobAppId?: string;
     flagsJson?: unknown;
+    packageName?: string;
   }
 ): AppAdControlsConfig {
   const settings =
@@ -894,6 +928,7 @@ export function extractAdControls(
     fallback?.flagsJson && typeof fallback.flagsJson === 'object' && !Array.isArray(fallback.flagsJson)
       ? (fallback.flagsJson as Record<string, unknown>)
       : {};
+  const isCandy = normalizePackageName(fallback?.packageName) === CANDY_MIND_MATCH_PACKAGE;
 
   const pickBool = (key: string, camelKey: string, defaultVal: boolean): boolean => {
     const fromStored = parseOptionalBoolFlag(stored[key] ?? stored[camelKey]);
@@ -908,12 +943,19 @@ export function extractAdControls(
       ? Boolean(fallback.adsEnabled)
       : pickBool('ads_enabled', 'adsEnabled', true);
 
-  const admobAppId =
-    sanitizeAdUnitId(
-      fallback?.admobAppId !== undefined
-        ? fallback.admobAppId
-        : stored.admob_app_id ?? stored.admobAppId ?? flagsRec.admob_app_id
-    ) || '';
+  const rawAdmobAppId = sanitizeAdUnitId(
+    fallback?.admobAppId !== undefined && String(fallback.admobAppId).trim() !== ''
+      ? fallback.admobAppId
+      : stored.admob_app_id ?? stored.admobAppId ?? flagsRec.admob_app_id
+  );
+  const admobAppId = rawAdmobAppId || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.admobAppId : '');
+
+  const rawBannerUnit = sanitizeAdUnitId(
+    stored.banner_ad_unit_id ?? stored.bannerAdUnitId ?? flagsRec.banner_ad_unit_id
+  );
+  const rawInterUnit = sanitizeAdUnitId(
+    stored.interstitial_ad_unit_id ?? stored.interstitialAdUnitId ?? flagsRec.interstitial_ad_unit_id
+  );
 
   return {
     ads_enabled: adsEnabled,
@@ -922,12 +964,9 @@ export function extractAdControls(
     rewarded_ads_enabled: pickBool('rewarded_ads_enabled', 'rewardedAdsEnabled', true),
     use_test_ads: pickBool('use_test_ads', 'useTestAds', false),
     admob_app_id: admobAppId,
-    banner_ad_unit_id: sanitizeAdUnitId(
-      stored.banner_ad_unit_id ?? stored.bannerAdUnitId ?? flagsRec.banner_ad_unit_id
-    ),
-    interstitial_ad_unit_id: sanitizeAdUnitId(
-      stored.interstitial_ad_unit_id ?? stored.interstitialAdUnitId ?? flagsRec.interstitial_ad_unit_id
-    ),
+    banner_ad_unit_id: rawBannerUnit || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.bannerAdUnitId : ''),
+    interstitial_ad_unit_id:
+      rawInterUnit || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.interstitialAdUnitId : ''),
     rewarded_ad_unit_id: sanitizeAdUnitId(
       stored.rewarded_ad_unit_id ?? stored.rewardedAdUnitId ?? flagsRec.rewarded_ad_unit_id
     ),
@@ -1179,14 +1218,16 @@ function clampIntRange(raw: unknown, min: number, max: number, fallback: number)
   return Math.max(min, Math.min(max, Math.round(num)));
 }
 
-export function extractAppLinksConfig(settingsJson: unknown): AppLinksConfig {
+export function extractAppLinksConfig(settingsJson: unknown, packageName?: string): AppLinksConfig {
   const settings = asObjRecord(settingsJson);
   const links = asObjRecord(settings.linksConfig);
   const branding = asObjRecord(settings.branding);
+  const isCandy = normalizePackageName(packageName) === CANDY_MIND_MATCH_PACKAGE;
+  const rawPlayStore = sanitizeHttpsUrl(
+    links.play_store_url ?? links.playStoreUrl ?? branding.playStoreUrl ?? branding.play_store_url
+  );
   return {
-    play_store_url: sanitizeHttpsUrl(
-      links.play_store_url ?? links.playStoreUrl ?? branding.playStoreUrl ?? branding.play_store_url
-    ),
+    play_store_url: rawPlayStore || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.playStoreUrl : ''),
     privacy_policy_url: sanitizeHttpsUrl(
       links.privacy_policy_url ??
         links.privacyPolicyUrl ??
@@ -1239,11 +1280,11 @@ export function validateAndSanitizeLinksPatch(
   return { value: next };
 }
 
-export function extractAppShareConfig(settingsJson: unknown): AppShareConfig {
+export function extractAppShareConfig(settingsJson: unknown, packageName?: string): AppShareConfig {
   const settings = asObjRecord(settingsJson);
   const share = asObjRecord(settings.shareConfig);
   const branding = asObjRecord(settings.branding);
-  const links = extractAppLinksConfig(settingsJson);
+  const links = extractAppLinksConfig(settingsJson, packageName);
   return {
     enabled:
       typeof share.enabled === 'boolean'
@@ -1318,10 +1359,13 @@ export function validateAndSanitizeSharePatch(
   return { value: next };
 }
 
-export function extractAppPrivacyPolicyConfig(settingsJson: unknown): AppPrivacyPolicyConfig {
+export function extractAppPrivacyPolicyConfig(
+  settingsJson: unknown,
+  packageName?: string
+): AppPrivacyPolicyConfig {
   const settings = asObjRecord(settingsJson);
   const pp = asObjRecord(settings.privacyPolicyConfig);
-  const links = extractAppLinksConfig(settingsJson);
+  const links = extractAppLinksConfig(settingsJson, packageName);
 
   const rawSections = Array.isArray(pp.sections) ? pp.sections : [];
   const sections: PrivacyPolicySection[] = rawSections
@@ -1515,7 +1559,10 @@ export function extractMaintenanceDetailsConfig(settingsJson: unknown): AppMaint
   };
 }
 
-export function extractVersionGateExtraConfig(settingsJson: unknown): AppVersionGateExtraConfig {
+export function extractVersionGateExtraConfig(
+  settingsJson: unknown,
+  packageName?: string
+): AppVersionGateExtraConfig {
   const settings = asObjRecord(settingsJson);
   const vg = asObjRecord(settings.versionGate);
   const rawMin = vg.min_supported_version_code ?? vg.minSupportedVersionCode;
@@ -1523,7 +1570,7 @@ export function extractVersionGateExtraConfig(settingsJson: unknown): AppVersion
     rawMin !== undefined && rawMin !== null && rawMin !== ''
       ? parseVersionCode(rawMin, 1)
       : null;
-  const links = extractAppLinksConfig(settingsJson);
+  const links = extractAppLinksConfig(settingsJson, packageName);
   return {
     min_supported_version_code: parsedMin,
     updateTitle: sanitizeText(vg.updateTitle ?? vg.update_title, 120) || 'Update Available',
@@ -1631,6 +1678,92 @@ export function removeAnnouncementMetaEntry(
   delete map[String(annId)];
   base.announcementMeta = map;
   return base;
+}
+
+export function buildCandyMindMatchSyncedSettings(
+  currentSettings: unknown,
+  options?: { overrideExistingAdIds?: boolean }
+): Record<string, unknown> {
+  const override = Boolean(options?.overrideExistingAdIds);
+  const base = { ...asObjRecord(currentSettings) };
+  const currentAdControls = extractAdControls(base, {
+    adsEnabled: true,
+    admobAppId: override ? CANDY_MIND_MATCH_DEFAULTS.admobAppId : undefined,
+    packageName: CANDY_MIND_MATCH_PACKAGE,
+  });
+
+  const nextAdControls: AppAdControlsConfig = {
+    ...currentAdControls,
+    ads_enabled: true,
+    use_test_ads: false,
+    banner_ads_enabled: true,
+    interstitial_ads_enabled: true,
+    show_banner_on_home: true,
+    show_banner_on_map: true,
+    show_banner_on_game: true,
+    admob_app_id: override
+      ? CANDY_MIND_MATCH_DEFAULTS.admobAppId
+      : currentAdControls.admob_app_id || CANDY_MIND_MATCH_DEFAULTS.admobAppId,
+    banner_ad_unit_id: override
+      ? CANDY_MIND_MATCH_DEFAULTS.bannerAdUnitId
+      : currentAdControls.banner_ad_unit_id || CANDY_MIND_MATCH_DEFAULTS.bannerAdUnitId,
+    interstitial_ad_unit_id: override
+      ? CANDY_MIND_MATCH_DEFAULTS.interstitialAdUnitId
+      : currentAdControls.interstitial_ad_unit_id || CANDY_MIND_MATCH_DEFAULTS.interstitialAdUnitId,
+  };
+
+  const currentLinks = extractAppLinksConfig(base, CANDY_MIND_MATCH_PACKAGE);
+  const nextLinks: AppLinksConfig = {
+    ...currentLinks,
+    play_store_url: currentLinks.play_store_url || CANDY_MIND_MATCH_DEFAULTS.playStoreUrl,
+  };
+
+  const currentVg = extractVersionGateExtraConfig(base, CANDY_MIND_MATCH_PACKAGE);
+  const nextVg: AppVersionGateExtraConfig = {
+    ...currentVg,
+    min_supported_version_code:
+      currentVg.min_supported_version_code !== null
+        ? Math.min(currentVg.min_supported_version_code, CANDY_MIND_MATCH_DEFAULTS.versionCode)
+        : CANDY_MIND_MATCH_DEFAULTS.minSupportedVersionCode,
+    storeUrl: nextLinks.play_store_url,
+  };
+
+  const currentBranding = asObjRecord(base.branding);
+  const nextBranding = {
+    ...currentBranding,
+    playStoreUrl: sanitizeHttpsUrl(currentBranding.playStoreUrl) || nextLinks.play_store_url,
+  };
+
+  const nextSettings = withConnectionSettings(
+    withAdControlsSettings(
+      {
+        ...base,
+        linksConfig: nextLinks,
+        versionGate: nextVg,
+        branding: nextBranding,
+      },
+      nextAdControls
+    ),
+    {
+      versionCode: CANDY_MIND_MATCH_DEFAULTS.versionCode,
+      connectionConfig: {
+        firebase_project_id:
+          typeof base.firebaseProjectId === 'string' && base.firebaseProjectId
+            ? base.firebaseProjectId
+            : CANDY_MIND_MATCH_DEFAULTS.firebaseProjectId,
+        firebase_app_id:
+          typeof base.firebaseAppId === 'string' && base.firebaseAppId
+            ? base.firebaseAppId
+            : CANDY_MIND_MATCH_DEFAULTS.firebaseAppId,
+        firebase_project_number:
+          typeof base.firebaseProjectNumber === 'string' && base.firebaseProjectNumber
+            ? base.firebaseProjectNumber
+            : CANDY_MIND_MATCH_DEFAULTS.firebaseProjectNumber,
+      },
+    }
+  );
+
+  return nextSettings;
 }
 
 

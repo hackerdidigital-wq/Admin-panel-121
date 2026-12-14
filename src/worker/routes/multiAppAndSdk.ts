@@ -35,18 +35,25 @@ import {
 import { formatBrandingForAdmin, formatBrandingForSdk } from '../../lib/appBranding.ts';
 import { toCsv } from '../../lib/csv.ts';
 import {
+  CANDY_MIND_MATCH_DEFAULTS,
+  CANDY_MIND_MATCH_PACKAGE,
+  buildCandyMindMatchSyncedSettings,
   derivePackageNameFromInput,
   extractAdControls,
   extractAnnouncementMetaMap,
+  extractAppLinksConfig,
   extractAppVersionCode,
   extractConnectionConfig,
   extractFirebaseMetadata,
+  extractVersionGateExtraConfig,
   isValidPackageNameFormat,
   normalizePackageName,
   parseQuickConnectJson,
   parseVersionCode,
+  resolveSafeForceUpdate,
   sanitizeAdControlsPatch,
   sanitizeConnectionConfig,
+  sanitizeHttpsUrl,
   validateFirebaseAppId,
   validateFirebaseProjectId,
   validateFirebaseProjectNumber,
@@ -893,9 +900,18 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       }
     }
 
+    const isCandy = pkgResolved.packageName === CANDY_MIND_MATCH_PACKAGE;
+    const rawVerInput = body.version_name ?? body.versionName ?? body.currentVersion;
     const versionName =
-      sanitizeText(body.version_name ?? body.versionName ?? body.currentVersion ?? '1.0.0', 40) || '1.0.0';
-    const versionCode = parseVersionCode(body.version_code ?? body.versionCode, 1);
+      sanitizeText(rawVerInput ?? (isCandy ? CANDY_MIND_MATCH_DEFAULTS.versionName : '1.0.0'), 40) ||
+      (isCandy ? CANDY_MIND_MATCH_DEFAULTS.versionName : '1.0.0');
+    const rawVerCodeInput = body.version_code ?? body.versionCode;
+    const versionCode =
+      rawVerCodeInput !== undefined && rawVerCodeInput !== null && String(rawVerCodeInput).trim() !== ''
+        ? parseVersionCode(rawVerCodeInput, isCandy ? CANDY_MIND_MATCH_DEFAULTS.versionCode : 1)
+        : isCandy
+          ? CANDY_MIND_MATCH_DEFAULTS.versionCode
+          : 1;
 
     const baseSlug = slugify(name) || `app-${Date.now()}`;
     const existingSlug = await ctx.db
@@ -906,7 +922,9 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
     const slug = existingSlug.length > 0 ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug;
     const appUid = generateUid('app');
     const webhookSecret = `whsec_${generateSessionToken().slice(0, 32)}`;
-    const backendNamespace = buildBackendNamespace(slug, appUid);
+    const backendNamespace = isCandy
+      ? CANDY_MIND_MATCH_DEFAULTS.namespace
+      : buildBackendNamespace(slug, appUid);
 
     const effectiveBackendUrl = sanitizeText(
       body.backendBaseUrl || connCheck.value.sync_url || '',
@@ -952,21 +970,49 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
           ? 'verified'
           : 'partial';
 
-    const settingsJson = withConnectionSettings(
+    const baseSettingsJson = withConnectionSettings(
       {},
       {
         versionCode,
         connectionConfig: {
           ...connCheck.value,
-          firebase_project_id: fbProjCheck.value || undefined,
-          firebase_app_id: fbAppCheck.value || undefined,
-          firebase_project_number: fbNumCheck.value || undefined,
+          firebase_project_id:
+            fbProjCheck.value || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.firebaseProjectId : undefined),
+          firebase_app_id:
+            fbAppCheck.value || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.firebaseAppId : undefined),
+          firebase_project_number:
+            fbNumCheck.value || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.firebaseProjectNumber : undefined),
           firebase_storage_bucket: fbBucketCheck.value || undefined,
           sync_mode: integrationMode,
           sync_url: effectiveBackendUrl || connCheck.value.sync_url,
         },
       }
     );
+    const settingsJson = isCandy
+      ? {
+          ...buildCandyMindMatchSyncedSettings(baseSettingsJson, {
+            overrideExistingAdIds: !body.admobAppId,
+          }),
+          ...(rawVerCodeInput !== undefined ? { versionCode } : {}),
+        }
+      : baseSettingsJson;
+
+    const effectiveCreateStoreUrl = sanitizeHttpsUrl(
+      extractVersionGateExtraConfig(settingsJson, pkgResolved.packageName).storeUrl ||
+        extractAppLinksConfig(settingsJson, pkgResolved.packageName).play_store_url
+    );
+    if (body.forceUpdate === true && !resolveSafeForceUpdate(true, effectiveCreateStoreUrl)) {
+      return {
+        ok: false,
+        response: errorResponse(
+          400,
+          'Cannot enable forceUpdate without a valid https:// Play Store / storeUrl.'
+        ),
+      };
+    }
+
+    const effectiveAdmobAppId =
+      sanitizeText(body.admobAppId, 120) || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.admobAppId : '');
 
     const created = await ctx.db
       .insert(connectedApps)
@@ -980,11 +1026,15 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
         description: sanitizeText(body.description, 500),
         status: 'connected',
         currentVersion: versionName,
-        minSupportedVersion: sanitizeText(body.minSupportedVersion || '1.0.0', 40) || '1.0.0',
-        forceUpdate: Boolean(body.forceUpdate),
+        minSupportedVersion:
+          sanitizeText(
+            body.minSupportedVersion || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.minSupportedVersion : '1.0.0'),
+            40
+          ) || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.minSupportedVersion : '1.0.0'),
+        forceUpdate: resolveSafeForceUpdate(Boolean(body.forceUpdate), effectiveCreateStoreUrl),
         maintenanceMessage:
           sanitizeText(body.maintenanceMessage, 300) || 'Scheduled maintenance is in progress.',
-        admobAppId: sanitizeText(body.admobAppId, 120),
+        admobAppId: effectiveAdmobAppId,
         adsEnabled: body.adsEnabled !== undefined ? Boolean(body.adsEnabled) : true,
         webhookSecret,
         healthStatus: 'healthy',
@@ -1426,9 +1476,11 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
 
     const nextVersionRaw = body.version_name ?? body.versionName ?? body.currentVersion;
     const nextVersionCodeRaw = body.version_code ?? body.versionCode;
+    const effectivePkgForPatch = nextPackageName || nextPackageOrDomain;
     const currentAdControls = extractAdControls(existing.settingsJson, {
       adsEnabled: existing.adsEnabled,
       admobAppId: existing.admobAppId,
+      packageName: effectivePkgForPatch,
     });
     const nextAdControls = sanitizeAdControlsPatch(body, currentAdControls);
     const adControlsChanged = JSON.stringify(nextAdControls) !== JSON.stringify(currentAdControls);
@@ -1458,6 +1510,22 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       nextAdControls
     );
 
+    const effectivePatchStoreUrl = sanitizeHttpsUrl(
+      extractVersionGateExtraConfig(mergedSettings, effectivePkgForPatch).storeUrl ||
+        extractAppLinksConfig(mergedSettings, effectivePkgForPatch).play_store_url
+    );
+    if (body.forceUpdate === true && !resolveSafeForceUpdate(true, effectivePatchStoreUrl)) {
+      return errorResponse(
+        400,
+        'Cannot enable forceUpdate without a valid https:// Play Store / storeUrl.'
+      );
+    }
+
+    const safeNextForceUpdate = resolveSafeForceUpdate(
+      typeof body.forceUpdate === 'boolean' ? body.forceUpdate : existing.forceUpdate,
+      effectivePatchStoreUrl
+    );
+
     const updated = await ctx.db
       .update(connectedApps)
       .set({
@@ -1476,8 +1544,7 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
           body.minSupportedVersion !== undefined
             ? sanitizeText(body.minSupportedVersion, 40) || existing.minSupportedVersion
             : existing.minSupportedVersion,
-        forceUpdate:
-          typeof body.forceUpdate === 'boolean' ? body.forceUpdate : existing.forceUpdate,
+        forceUpdate: safeNextForceUpdate,
         maintenanceMessage: nextMaintenanceMessage,
         admobAppId: nextAdControls.admob_app_id,
         adsEnabled: nextAdControls.ads_enabled,
@@ -2647,8 +2714,14 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
         versionCode: remotePayload.version_gate.version_code,
         version_code: remotePayload.version_gate.version_code,
         minSupportedVersion: remotePayload.version_gate.min_supported_version,
+        minSupportedVersionCode: remotePayload.version_gate.min_supported_version_code,
+        min_supported_version_code: remotePayload.version_gate.min_supported_version_code,
         forceUpdate: remotePayload.version_gate.force_update,
+        force_update: remotePayload.version_gate.force_update,
+        storeUrl: remotePayload.version_gate.storeUrl,
+        play_store_url: remotePayload.links.play_store_url,
       },
+      version_gate: remotePayload.version_gate,
       branding: sdkBranding,
       ads: {
         ...remotePayload.ads,

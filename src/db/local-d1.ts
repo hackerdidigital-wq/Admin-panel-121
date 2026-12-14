@@ -142,7 +142,7 @@ export function createLocalD1Database(
             const has0005 = existingTables.has('app_products');
             currentVersion =
               has0004 && has0005
-                ? migrationFiles.length
+                ? Math.min(5, migrationFiles.length)
                 : has0004
                   ? Math.min(4, migrationFiles.length)
                   : Math.min(3, migrationFiles.length);

@@ -29,7 +29,10 @@ import {
   withUpsertedPushDeviceToken,
 } from '../../lib/pushNotifications.ts';
 import {
+  CANDY_MIND_MATCH_DEFAULTS,
+  CANDY_MIND_MATCH_PACKAGE,
   DEDICATED_AD_CONTROL_KEY_SET,
+  buildCandyMindMatchSyncedSettings,
   deriveAppNameFromPackage,
   extractAdControls,
   extractAnnouncementMetaMap,
@@ -49,6 +52,7 @@ import {
   parseFlexibleTimestampMs,
   parseVersionCode,
   removeAnnouncementMetaEntry,
+  resolveSafeForceUpdate,
   sanitizeAdControlsPatch,
   sanitizeHttpsUrl,
   sanitizeRemoteBanner,
@@ -165,7 +169,15 @@ export function buildRemoteConfigPayload(params: {
     adsEnabled: app.adsEnabled,
     admobAppId: app.admobAppId,
     flagsJson: remoteConfig?.flagsJson,
+    packageName: canonicalPkg,
   });
+
+  const pubMatch = /^ca-app-(pub-\d+)~/.exec((adControls.admob_app_id || '').trim());
+  const publisherId =
+    pubMatch?.[1] ||
+    (normalizePackageName(canonicalPkg) === CANDY_MIND_MATCH_PACKAGE
+      ? CANDY_MIND_MATCH_DEFAULTS.publisherId
+      : '');
 
   const customFlags = sanitizeRemoteFlags(remoteConfig?.flagsJson);
   const gameFlags = extractGameFeatureFlags(app.settingsJson, adControls, customFlags, flags);
@@ -187,11 +199,11 @@ export function buildRemoteConfigPayload(params: {
 
   const banner = sanitizeRemoteBanner(remoteConfig?.bannerJson);
   const banners = extractAppBannersConfig(app.settingsJson, banner);
-  const links = extractAppLinksConfig(app.settingsJson);
-  const share = extractAppShareConfig(app.settingsJson);
-  const privacyPolicy = extractAppPrivacyPolicyConfig(app.settingsJson);
+  const links = extractAppLinksConfig(app.settingsJson, canonicalPkg);
+  const share = extractAppShareConfig(app.settingsJson, canonicalPkg);
+  const privacyPolicy = extractAppPrivacyPolicyConfig(app.settingsJson, canonicalPkg);
   const maintDetails = extractMaintenanceDetailsConfig(app.settingsJson);
-  const vgExtra = extractVersionGateExtraConfig(app.settingsJson);
+  const vgExtra = extractVersionGateExtraConfig(app.settingsJson, canonicalPkg);
 
   const maintenance = Boolean(app.status === 'maintenance' || remoteConfig?.maintenance);
   const killSwitch = Boolean(remoteConfig?.killSwitch || app.status === 'disconnected');
@@ -221,6 +233,9 @@ export function buildRemoteConfigPayload(params: {
   const latestVersionCode = versionCode;
   const rawMinCode = vgExtra.min_supported_version_code ?? Math.min(latestVersionCode, 11);
   const minSupportedVersionCode = Math.max(1, Math.min(rawMinCode, latestVersionCode));
+  const resolvedStoreUrl = sanitizeHttpsUrl(vgExtra.storeUrl || links.play_store_url);
+  const rawForceUpdate = Boolean(useReleaseGate ? latestRelease!.forceUpdate : app.forceUpdate);
+  const safeForceUpdate = resolveSafeForceUpdate(rawForceUpdate, resolvedStoreUrl);
 
   return {
     appId: app.id,
@@ -249,15 +264,16 @@ export function buildRemoteConfigPayload(params: {
         ? latestRelease!.minSupportedVersion
         : app.minSupportedVersion,
       min_supported_version_code: minSupportedVersionCode,
-      force_update: Boolean(useReleaseGate ? latestRelease!.forceUpdate : app.forceUpdate),
+      force_update: safeForceUpdate,
       updateTitle: vgExtra.updateTitle,
       updateMessage: vgExtra.updateMessage,
-      storeUrl: vgExtra.storeUrl || links.play_store_url,
+      storeUrl: resolvedStoreUrl,
     },
     banner,
     banners,
     ads: {
       enabled: adControls.ads_enabled,
+      publisher_id: publisherId,
       ...adControls,
     },
     links,
@@ -586,10 +602,10 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
 
     // Auto-register first-time valid Android/client app by package_name safely
     if (!app) {
-      const isCandy = normalizedPkg === 'com.cyberking.candymindmatch';
+      const isCandy = normalizedPkg === CANDY_MIND_MATCH_PACKAGE;
       const displayName =
         sanitizeText(body.app_name || body.name || '', 120) ||
-        (isCandy ? 'Candy Mind Match' : deriveAppNameFromPackage(normalizedPkg));
+        (isCandy ? CANDY_MIND_MATCH_DEFAULTS.appName : deriveAppNameFromPackage(normalizedPkg));
       const baseSlug = slugify(normalizedPkg.replace(/\./g, '-')) || `app-${Date.now()}`;
       const existingSlug = await ctx.db
         .select({ id: connectedApps.id })
@@ -600,7 +616,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       const appUid = generateUid('app');
       const webhookSecret = `whsec_${generateSessionToken().slice(0, 32)}`;
       const backendNamespace = isCandy
-        ? 'ns_atlas_android_app_a252cf'
+        ? CANDY_MIND_MATCH_DEFAULTS.namespace
         : buildBackendNamespace(slug, appUid);
 
       const discovery = inspectAppSpecification({
@@ -613,27 +629,30 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       const fbProjectRaw =
         body.firebase_project_id ??
         body.firebaseProjectId ??
-        (isCandy ? 'psychic-advantage-nsmzh' : undefined);
+        (isCandy ? CANDY_MIND_MATCH_DEFAULTS.firebaseProjectId : undefined);
       const fbAppRaw =
         body.firebase_app_id ??
         body.firebaseAppId ??
-        (isCandy ? '1:663704095886:android:51917d3b7fb6839b798ddf' : undefined);
+        (isCandy ? CANDY_MIND_MATCH_DEFAULTS.firebaseAppId : undefined);
       const fbNumRaw =
         body.firebase_project_number ??
         body.firebaseProjectNumber ??
-        (isCandy ? '663704095886' : undefined);
+        (isCandy ? CANDY_MIND_MATCH_DEFAULTS.firebaseProjectNumber : undefined);
       const fbBucketRaw = body.firebase_storage_bucket ?? body.firebaseStorageBucket;
       const fbProject = validateFirebaseProjectId(fbProjectRaw);
       const fbApp = validateFirebaseAppId(fbAppRaw);
       const fbNum = validateFirebaseProjectNumber(fbNumRaw);
       const fbBucket = validateFirebaseStorageBucket(fbBucketRaw);
-      const initialSettings = withConnectionSettings(
+      const baseSettings = withConnectionSettings(
         {
-          lastClientVersionName: versionName || (isCandy ? '1.2.0' : '1.0.0'),
-          lastClientVersionCode: versionCode || (isCandy ? 11 : 1),
+          lastClientVersionName: versionName || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.versionName : '1.0.0'),
+          lastClientVersionCode: versionCode || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.versionCode : 1),
         },
         {
-          versionCode: parseVersionCode(versionCode, isCandy ? 11 : 1),
+          versionCode: parseVersionCode(
+            versionCode,
+            isCandy ? CANDY_MIND_MATCH_DEFAULTS.versionCode : 1
+          ),
           connectionConfig: {
             firebase_project_id: fbProject.error ? undefined : fbProject.value || undefined,
             firebase_app_id: fbApp.error ? undefined : fbApp.value || undefined,
@@ -642,6 +661,9 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
           },
         }
       );
+      const initialSettings = isCandy
+        ? buildCandyMindMatchSyncedSettings(baseSettings, { overrideExistingAdIds: true })
+        : baseSettings;
 
       const insertedApps = await ctx.db
         .insert(connectedApps)
@@ -654,10 +676,12 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
           packageOrDomain: normalizedPkg,
           description: `Auto-registered via package_name heartbeat (${normalizedPkg}).`,
           status: 'connected',
-          currentVersion: versionName || '1.0.0',
-          minSupportedVersion: versionName || '1.0.0',
+          currentVersion: versionName || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.versionName : '1.0.0'),
+          minSupportedVersion:
+            versionName || (isCandy ? CANDY_MIND_MATCH_DEFAULTS.minSupportedVersion : '1.0.0'),
           forceUpdate: false,
           maintenanceMessage: 'Scheduled maintenance is in progress.',
+          admobAppId: isCandy ? CANDY_MIND_MATCH_DEFAULTS.admobAppId : '',
           adsEnabled: true,
           webhookSecret,
           healthStatus:
@@ -1079,7 +1103,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     if (!resolved.ok) return resolved.response;
     const { app, packageName } = resolved;
 
-    const privacyPolicy = extractAppPrivacyPolicyConfig(app.settingsJson);
+    const privacyPolicy = extractAppPrivacyPolicyConfig(app.settingsJson, packageName);
     return jsonResponse({
       ok: true,
       package_name: packageName,
@@ -1684,10 +1708,12 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
           'Scheduled maintenance is in progress.'
         : existingRemote?.maintenanceMessage || app.maintenanceMessage;
 
+    const pkg = app.packageName || app.packageOrDomain || '';
     const currentAdControls = extractAdControls(app.settingsJson, {
       adsEnabled: app.adsEnabled,
       admobAppId: app.admobAppId,
       flagsJson: existingRemote?.flagsJson,
+      packageName: pkg,
     });
     const nextAdControls = sanitizeAdControlsPatch(body, currentAdControls);
 
@@ -1723,7 +1749,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     let currentSettings = { ...((app.settingsJson as Record<string, unknown>) || {}) };
 
     // Links validation + update
-    const currentLinks = extractAppLinksConfig(currentSettings);
+    const currentLinks = extractAppLinksConfig(currentSettings, pkg);
     const incomingLinksRaw = body.links;
     if (incomingLinksRaw !== undefined) {
       const linksCheck = validateAndSanitizeLinksPatch(incomingLinksRaw, currentLinks);
@@ -1743,7 +1769,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     }
 
     // Share config validation + update
-    const currentShare = extractAppShareConfig(currentSettings);
+    const currentShare = extractAppShareConfig(currentSettings, pkg);
     if (body.share !== undefined) {
       const shareCheck = validateAndSanitizeSharePatch(body.share, currentShare);
       if (shareCheck.error) return errorResponse(400, shareCheck.error);
@@ -1751,7 +1777,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     }
 
     // Privacy policy config validation + update
-    const currentPrivacy = extractAppPrivacyPolicyConfig(currentSettings);
+    const currentPrivacy = extractAppPrivacyPolicyConfig(currentSettings, pkg);
     const rawPolicy = body.privacy_policy ?? body.privacyPolicy;
     if (rawPolicy !== undefined) {
       const ppCheck = validateAndSanitizePrivacyPolicyPatch(rawPolicy, currentPrivacy);
@@ -1796,7 +1822,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         ? (body.version_gate as Record<string, unknown>)
         : {};
     if (body.version_gate !== undefined || body.min_supported_version_code !== undefined) {
-      const prevVg = extractVersionGateExtraConfig(currentSettings);
+      const prevVg = extractVersionGateExtraConfig(currentSettings, pkg);
       const rawStoreUrl = vgRaw.storeUrl ?? vgRaw.store_url ?? body.store_url;
       if (rawStoreUrl !== undefined) {
         const storeUrlCheck = validateHttpsUrlInput(rawStoreUrl, 'Version Gate Store URL');
@@ -1820,6 +1846,18 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
           sanitizeText(vgRaw.updateMessage ?? vgRaw.update_message, 400) || prevVg.updateMessage;
       }
       currentSettings.versionGate = prevVg;
+    }
+
+    const effectiveStoreUrl = sanitizeHttpsUrl(
+      extractVersionGateExtraConfig(currentSettings, pkg).storeUrl ||
+        extractAppLinksConfig(currentSettings, pkg).play_store_url
+    );
+    const requestedForceUpdate = body.force_update ?? body.forceUpdate ?? vgRaw.force_update;
+    if (requestedForceUpdate === true && !resolveSafeForceUpdate(true, effectiveStoreUrl)) {
+      return errorResponse(
+        400,
+        'Cannot enable force_update without a valid https:// Play Store / storeUrl.'
+      );
     }
 
     // Game feature flags persistence
@@ -1853,7 +1891,6 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       currentSettings.gameFeatureFlags = nextGame;
     }
 
-    const pkg = app.packageName || app.packageOrDomain || '';
     const now = new Date();
 
     const savedRemoteRows = await ctx.db
@@ -1919,10 +1956,10 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         body.min_supported_version ?? body.minSupportedVersion ?? vgRaw.min_supported_version,
         40
       ) || app.minSupportedVersion;
-    const nextForceUpdate =
-      typeof (body.force_update ?? body.forceUpdate ?? vgRaw.force_update) === 'boolean'
-        ? Boolean(body.force_update ?? body.forceUpdate ?? vgRaw.force_update)
-        : app.forceUpdate;
+    const nextForceUpdate = resolveSafeForceUpdate(
+      typeof requestedForceUpdate === 'boolean' ? Boolean(requestedForceUpdate) : app.forceUpdate,
+      effectiveStoreUrl
+    );
 
     const updatedAppRows = await ctx.db
       .update(connectedApps)

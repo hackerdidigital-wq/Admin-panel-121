@@ -260,6 +260,7 @@ interface WorkspaceResponse {
     };
     ads: {
       enabled: boolean;
+      publisher_id?: string;
       ads_enabled: boolean;
       use_test_ads?: boolean;
       banner_ads_enabled: boolean;
@@ -438,6 +439,7 @@ export const AppWorkspacePage: React.FC<{
   const [rcMaintTitle, setRcMaintTitle] = useState('Scheduled Maintenance');
   const [rcRetryAfterSec, setRcRetryAfterSec] = useState('300');
   const [rcMinSupportedCode, setRcMinSupportedCode] = useState('11');
+  const [rcForceUpdate, setRcForceUpdate] = useState(false);
   const [rcUpdateTitle, setRcUpdateTitle] = useState('');
   const [rcUpdateMessage, setRcUpdateMessage] = useState('');
   const [rcStoreUrl, setRcStoreUrl] = useState('');
@@ -599,6 +601,7 @@ export const AppWorkspacePage: React.FC<{
               Math.min(Number(data.remoteConfig.version_gate?.version_code ?? 11), 11)
           )
         );
+        setRcForceUpdate(Boolean(data.remoteConfig.version_gate?.force_update));
         setRcUpdateTitle(data.remoteConfig.version_gate?.updateTitle || '');
         setRcUpdateMessage(data.remoteConfig.version_gate?.updateMessage || '');
         setRcStoreUrl(data.remoteConfig.version_gate?.storeUrl || '');
@@ -1030,6 +1033,11 @@ export const AppWorkspacePage: React.FC<{
         Math.min(10, Math.round(Number(rcInterstitialInterval) || 2))
       );
 
+      const effectiveStoreUrl = (rcStoreUrl.trim() || rcLinkPlayStore.trim());
+      if (rcForceUpdate && !effectiveStoreUrl.startsWith('https://')) {
+        throw new Error('Cannot enable force_update without a valid https:// Play Store / storeUrl.');
+      }
+
       await apiRequest(`/apps/${app.id}/remote-config`, {
         method: 'PUT',
         body: JSON.stringify({
@@ -1044,10 +1052,12 @@ export const AppWorkspacePage: React.FC<{
           },
           version_gate: {
             min_supported_version_code: Math.max(1, Math.round(Number(rcMinSupportedCode) || 11)),
+            force_update: rcForceUpdate,
             updateTitle: rcUpdateTitle.trim(),
             updateMessage: rcUpdateMessage.trim(),
             storeUrl: rcStoreUrl.trim(),
           },
+          force_update: rcForceUpdate,
           ads_enabled: rcAdsEnabled,
           use_test_ads: rcUseTestAds,
           banner_ads_enabled: rcBannerAdsEnabled,
@@ -1860,6 +1870,7 @@ export const AppWorkspacePage: React.FC<{
                   <input
                     type="checkbox"
                     checked={editForceUpdate}
+                    disabled={!((rcStoreUrl || rcLinkPlayStore).trim().startsWith('https://')) && !editForceUpdate}
                     onChange={(e) => setEditForceUpdate(e.target.checked)}
                   />
                   <span>Force Update below Min Version</span>
@@ -1873,6 +1884,11 @@ export const AppWorkspacePage: React.FC<{
                   <span>Enable Ads SDK</span>
                 </label>
               </div>
+              {!((rcStoreUrl || rcLinkPlayStore).trim().startsWith('https://')) && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                  Set a valid https:// Play Store / storeUrl in Remote Config before enabling Force Update.
+                </p>
+              )}
               {hasPerm('apps.manage') && (
                 <button
                   type="submit"
@@ -2436,6 +2452,22 @@ export const AppWorkspacePage: React.FC<{
                     aria-label="Version Gate Store URL"
                     className="h-8 rounded-md border border-slate-200 px-2.5 font-mono dark:border-slate-700 dark:bg-slate-950"
                   />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={rcForceUpdate}
+                      disabled={!((rcStoreUrl || rcLinkPlayStore).trim().startsWith('https://')) && !rcForceUpdate}
+                      onChange={(e) => setRcForceUpdate(e.target.checked)}
+                    />
+                    <span>force_update (requires valid https:// Store URL)</span>
+                  </label>
+                  {!((rcStoreUrl || rcLinkPlayStore).trim().startsWith('https://')) && (
+                    <span className="text-[11px] text-amber-700 dark:text-amber-400">
+                      Store URL required before enabling force_update
+                    </span>
+                  )}
                 </div>
               </div>
 

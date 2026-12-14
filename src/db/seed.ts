@@ -1,6 +1,13 @@
 import { ensureD1SchemaReady } from './bootstrap.ts';
+import {
+  CANDY_MIND_MATCH_DEFAULTS,
+  CANDY_MIND_MATCH_PACKAGE,
+  buildCandyMindMatchSyncedSettings,
+} from '../lib/packageSync.ts';
 import { SYSTEM_PERMISSIONS, SYSTEM_ROLES } from '../lib/rbac.ts';
 import type { D1Database, D1PreparedStatement } from '../worker/types.ts';
+
+const CANDY_SYNC_MARKER_KEY = 'candy_mind_match.sync_v2026_12_13';
 
 const seededDbs = new WeakSet<object>();
 
@@ -178,6 +185,145 @@ function buildDefaultSettings(defaultGithubRepo = ''): Array<{
   ];
 }
 
+async function reconcileCandyMindMatchIfPresent(d1: D1Database): Promise<void> {
+  const candyRows = await d1
+    .prepare(
+      `SELECT id, settings_json, backend_namespace
+       FROM connected_apps
+       WHERE lower(trim(package_name)) = ? OR lower(trim(package_or_domain)) = ?`
+    )
+    .bind(CANDY_MIND_MATCH_PACKAGE, CANDY_MIND_MATCH_PACKAGE)
+    .all<{ id: number; settings_json: string | null; backend_namespace: string | null }>();
+
+  const nowMs = Date.now();
+  const stmts: D1PreparedStatement[] = [];
+
+  for (const row of candyRows.results) {
+    let parsedSettings: Record<string, unknown> = {};
+    if (typeof row.settings_json === 'string' && row.settings_json.trim()) {
+      try {
+        const obj = JSON.parse(row.settings_json) as unknown;
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          parsedSettings = obj as Record<string, unknown>;
+        }
+      } catch {
+        parsedSettings = {};
+      }
+    }
+
+    const syncedSettings = buildCandyMindMatchSyncedSettings(parsedSettings, {
+      overrideExistingAdIds: true,
+    });
+    const adControls = syncedSettings.adControls as Record<string, unknown> | undefined;
+    if (
+      adControls &&
+      typeof adControls.rewarded_ad_unit_id === 'string' &&
+      adControls.rewarded_ad_unit_id.startsWith('ca-app-pub-') &&
+      !adControls.rewarded_ad_unit_id.startsWith(`ca-app-${CANDY_MIND_MATCH_DEFAULTS.publisherId}/`)
+    ) {
+      adControls.rewarded_ad_unit_id = '';
+    }
+
+    const namespace =
+      typeof row.backend_namespace === 'string' && row.backend_namespace.trim()
+        ? row.backend_namespace.trim()
+        : CANDY_MIND_MATCH_DEFAULTS.namespace;
+
+    stmts.push(
+      d1
+        .prepare(
+          `UPDATE connected_apps
+           SET package_name = ?,
+               current_version = ?,
+               min_supported_version = ?,
+               force_update = 0,
+               ads_enabled = 1,
+               admob_app_id = ?,
+               backend_namespace = ?,
+               settings_json = ?,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .bind(
+          CANDY_MIND_MATCH_PACKAGE,
+          CANDY_MIND_MATCH_DEFAULTS.versionName,
+          CANDY_MIND_MATCH_DEFAULTS.minSupportedVersion,
+          CANDY_MIND_MATCH_DEFAULTS.admobAppId,
+          namespace,
+          JSON.stringify(syncedSettings),
+          nowMs,
+          row.id
+        ),
+      d1
+        .prepare(
+          `UPDATE app_releases
+           SET force_update = 0
+           WHERE app_id = ? AND force_update != 0`
+        )
+        .bind(row.id),
+      d1
+        .prepare(
+          `UPDATE app_remote_configs
+           SET package_name = ?,
+               flags_json = CASE
+                 WHEN json_valid(flags_json) AND json_type(flags_json) = 'object' THEN
+                   json_remove(
+                     flags_json,
+                     '$.admob_app_id',
+                     '$.banner_ad_unit_id',
+                     '$.interstitial_ad_unit_id',
+                     '$.rewarded_ad_unit_id',
+                     '$.use_test_ads',
+                     '$.ads_enabled',
+                     '$.banner_ads_enabled',
+                     '$.interstitial_ads_enabled',
+                     '$.show_banner_on_home',
+                     '$.show_banner_on_map',
+                     '$.show_banner_on_game'
+                   )
+                 ELSE '{}'
+               END,
+               updated_at = ?
+           WHERE app_id = ?`
+        )
+        .bind(CANDY_MIND_MATCH_PACKAGE, nowMs, row.id),
+      d1
+        .prepare(
+          `UPDATE ad_configs
+           SET admob_unit_id = CASE
+                 WHEN lower(trim(ad_format)) = 'banner' THEN ?
+                 WHEN lower(trim(ad_format)) = 'interstitial' THEN ?
+                 WHEN admob_unit_id LIKE 'ca-app-pub-%' AND admob_unit_id NOT LIKE 'ca-app-pub-7063091077618207/%' THEN ''
+                 ELSE admob_unit_id
+               END,
+               is_enabled = CASE
+                 WHEN lower(trim(ad_format)) IN ('banner', 'interstitial') THEN 1
+                 ELSE is_enabled
+               END,
+               updated_at = ?
+           WHERE app_id = ?`
+        )
+        .bind(
+          CANDY_MIND_MATCH_DEFAULTS.bannerAdUnitId,
+          CANDY_MIND_MATCH_DEFAULTS.interstitialAdUnitId,
+          nowMs,
+          row.id
+        )
+    );
+  }
+
+  stmts.push(
+    d1
+      .prepare(
+        `INSERT OR IGNORE INTO system_settings (key, category, value, is_secret, description, updated_at)
+         VALUES (?, 'app', 'true', 0, 'One-time Candy Mind Match v1.2.0 AdMob/version-gate reconciliation marker', ?)`
+      )
+      .bind(CANDY_SYNC_MARKER_KEY, nowMs)
+  );
+
+  await runStatementBatches(d1, stmts, 40);
+}
+
 async function runStructuralSeed(d1: D1Database, defaultGithubRepo = ''): Promise<void> {
   await ensureD1SchemaReady(d1);
 
@@ -194,7 +340,9 @@ async function runStructuralSeed(d1: D1Database, defaultGithubRepo = ''): Promis
         (SELECT count(*) FROM notification_templates) AS notif_tpl_count,
         (SELECT count(*) FROM support_templates) AS support_tpl_count,
         (SELECT count(*) FROM users WHERE is_admin = 1 AND role_id IS NULL) AS unassigned_admins_count,
-        (SELECT count(*) FROM system_settings WHERE key = 'general.supportEmail' AND value = '"ops@example.com"') AS legacy_email_count`
+        (SELECT count(*) FROM system_settings WHERE key = 'general.supportEmail' AND value = '"ops@example.com"') AS legacy_email_count,
+        (SELECT count(*) FROM connected_apps WHERE lower(trim(package_name)) = 'com.cyberking.candymindmatch' OR lower(trim(package_or_domain)) = 'com.cyberking.candymindmatch') AS candy_app_count,
+        (SELECT count(*) FROM system_settings WHERE key = 'candy_mind_match.sync_v2026_12_13') AS candy_synced_count`
     )
     .first<{
       perms_count: number;
@@ -205,7 +353,13 @@ async function runStructuralSeed(d1: D1Database, defaultGithubRepo = ''): Promis
       support_tpl_count: number;
       unassigned_admins_count: number;
       legacy_email_count: number;
+      candy_app_count: number;
+      candy_synced_count: number;
     }>();
+
+  const needsCandySync = Boolean(
+    fastCheck && Number(fastCheck.candy_app_count) > 0 && Number(fastCheck.candy_synced_count) === 0
+  );
 
   if (
     fastCheck &&
@@ -216,9 +370,27 @@ async function runStructuralSeed(d1: D1Database, defaultGithubRepo = ''): Promis
     Number(fastCheck.notif_tpl_count) >= 2 &&
     Number(fastCheck.support_tpl_count) >= 1 &&
     Number(fastCheck.unassigned_admins_count) === 0 &&
-    Number(fastCheck.legacy_email_count) === 0
+    Number(fastCheck.legacy_email_count) === 0 &&
+    !needsCandySync
   ) {
     return;
+  }
+
+  if (needsCandySync) {
+    await reconcileCandyMindMatchIfPresent(d1);
+    if (
+      fastCheck &&
+      Number(fastCheck.perms_count) >= SYSTEM_PERMISSIONS.length &&
+      Number(fastCheck.roles_count) >= SYSTEM_ROLES.length &&
+      Number(fastCheck.settings_count) >= defaultSettings.length &&
+      Number(fastCheck.categories_count) >= 3 &&
+      Number(fastCheck.notif_tpl_count) >= 2 &&
+      Number(fastCheck.support_tpl_count) >= 1 &&
+      Number(fastCheck.unassigned_admins_count) === 0 &&
+      Number(fastCheck.legacy_email_count) === 0
+    ) {
+      return;
+    }
   }
 
   if (fastCheck && Number(fastCheck.legacy_email_count) > 0) {

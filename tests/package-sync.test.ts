@@ -20,6 +20,7 @@ import {
   parseGoogleServicesJson,
   parseQuickConnectJson,
   parseVersionCode,
+  resolveSafeForceUpdate,
   sanitizeAdControlsPatch,
   sanitizeAdUnitId,
   sanitizeBannerUrl,
@@ -1663,5 +1664,301 @@ test('Candy Mind Match v1.2.0: Strict HTTPS, Links, Share, Privacy Policy, Boots
     close();
   }
 });
+
+test('Candy Mind Match defaults, pub-7063091077618207 AdMob sync, and safe force_update guardrail', async () => {
+  assert.equal(resolveSafeForceUpdate(true, ''), false);
+  assert.equal(resolveSafeForceUpdate(true, 'http://play.google.com/store/apps/details?id=x'), false);
+  assert.equal(
+    resolveSafeForceUpdate(
+      true,
+      'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch'
+    ),
+    true
+  );
+  assert.equal(
+    resolveSafeForceUpdate(
+      false,
+      'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch'
+    ),
+    false
+  );
+
+  const { env, close } = createTestEnv();
+  try {
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'SuperPassword#2026' },
+    });
+    assert.equal(setupRes.status, 201);
+    const cookie = extractCookieValue(setupRes);
+
+    // 1. Register Candy Mind Match via POST /api/apps without overriding AdMob/version fields -> uses synced production defaults
+    const createCandyRes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Candy Mind Match',
+        package_name: 'com.cyberking.candymindmatch',
+        platform: 'android',
+      },
+    });
+    assert.equal(createCandyRes.status, 201);
+    const createdCandy = (await createCandyRes.json()) as {
+      app: { id: number; appUid: string; admobAppId: string; currentVersion: string; versionCode: number };
+      initialApiKey: string;
+    };
+    assert.equal(createdCandy.app.currentVersion, '1.2.0');
+    assert.equal(createdCandy.app.versionCode, 11);
+    assert.equal(createdCandy.app.admobAppId, 'ca-app-pub-7063091077618207~5069274987');
+
+    const [rcRes, cfgRes] = await Promise.all([
+      apiCall(env, 'GET', '/api/v1/sdk/remote-config?package_name=com.cyberking.candymindmatch'),
+      apiCall(env, 'GET', '/api/v1/sdk/config', {
+        headers: { 'X-App-Id': createdCandy.app.appUid, 'X-API-Key': createdCandy.initialApiKey },
+      }),
+    ]);
+    assert.equal(rcRes.status, 200);
+    assert.equal(cfgRes.status, 200);
+
+    const rcJson = (await rcRes.json()) as {
+      ads: Record<string, unknown>;
+      links: { play_store_url: string };
+      version_gate: {
+        current_version: string;
+        version_code: number;
+        min_supported_version: string;
+        min_supported_version_code: number;
+        force_update: boolean;
+        storeUrl: string;
+      };
+    };
+    assert.equal(rcJson.ads.publisher_id, 'pub-7063091077618207');
+    assert.equal(rcJson.ads.admob_app_id, 'ca-app-pub-7063091077618207~5069274987');
+    assert.equal(rcJson.ads.banner_ad_unit_id, 'ca-app-pub-7063091077618207/1182321667');
+    assert.equal(rcJson.ads.interstitial_ad_unit_id, 'ca-app-pub-7063091077618207/2422930347');
+    assert.equal(rcJson.ads.ads_enabled, true);
+    assert.equal(rcJson.ads.use_test_ads, false);
+    assert.equal(rcJson.ads.banner_ads_enabled, true);
+    assert.equal(rcJson.ads.interstitial_ads_enabled, true);
+    assert.equal(rcJson.ads.show_banner_on_home, true);
+    assert.equal(rcJson.ads.show_banner_on_map, true);
+    assert.equal(rcJson.ads.show_banner_on_game, true);
+    assert.equal(
+      rcJson.links.play_store_url,
+      'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch'
+    );
+    assert.equal(rcJson.version_gate.current_version, '1.2.0');
+    assert.equal(rcJson.version_gate.version_code, 11);
+    assert.equal(rcJson.version_gate.min_supported_version, '1.2.0');
+    assert.equal(rcJson.version_gate.min_supported_version_code, 11);
+    assert.equal(rcJson.version_gate.force_update, false);
+    assert.equal(
+      rcJson.version_gate.storeUrl,
+      'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch'
+    );
+
+    const cfgJson = (await cfgRes.json()) as {
+      app: Record<string, unknown>;
+      ads: Record<string, unknown>;
+      version_gate: Record<string, unknown>;
+    };
+    assert.equal(cfgJson.app.currentVersion, '1.2.0');
+    assert.equal(cfgJson.app.versionCode, 11);
+    assert.equal(cfgJson.app.minSupportedVersion, '1.2.0');
+    assert.equal(cfgJson.app.minSupportedVersionCode, 11);
+    assert.equal(cfgJson.app.forceUpdate, false);
+    assert.equal(cfgJson.app.force_update, false);
+    assert.equal(
+      cfgJson.app.storeUrl,
+      'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch'
+    );
+    assert.equal(cfgJson.ads.publisher_id, 'pub-7063091077618207');
+    assert.equal(cfgJson.ads.admob_app_id, 'ca-app-pub-7063091077618207~5069274987');
+    assert.equal(cfgJson.ads.banner_ad_unit_id, 'ca-app-pub-7063091077618207/1182321667');
+    assert.equal(cfgJson.ads.interstitial_ad_unit_id, 'ca-app-pub-7063091077618207/2422930347');
+    assert.equal(cfgJson.ads.use_test_ads, false);
+
+    // 2. Non-Candy app without storeUrl cannot enable force_update on remote-config, PATCH, or release publish
+    const createOtherRes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Guardrail Test App',
+        package_name: 'com.cyberking.guardrailtest',
+        platform: 'android',
+      },
+    });
+    assert.equal(createOtherRes.status, 201);
+    const otherApp = ((await createOtherRes.json()) as { app: { id: number } }).app;
+
+    const badRcForce = await apiCall(env, 'PUT', `/api/apps/${otherApp.id}/remote-config`, {
+      cookie,
+      body: { force_update: true },
+    });
+    assert.equal(badRcForce.status, 400);
+
+    const badPatchForce = await apiCall(env, 'PATCH', `/api/apps/${otherApp.id}`, {
+      cookie,
+      body: { forceUpdate: true },
+    });
+    assert.equal(badPatchForce.status, 400);
+
+    const badReleaseForce = await apiCall(env, 'POST', '/api/app/releases', {
+      cookie,
+      body: {
+        appId: otherApp.id,
+        version: '1.0.1',
+        versionCode: 2,
+        minSupportedVersion: '1.0.1',
+        forceUpdate: true,
+        platform: 'android',
+      },
+    });
+    assert.equal(badReleaseForce.status, 400);
+  } finally {
+    close();
+  }
+});
+
+test('Migration 0006 and startup reconciliation upgrade legacy Candy Mind Match DB state cleanly', async () => {
+  const { d1, raw } = createLocalD1Database(':memory:', { skipMigrations: true });
+  const env: WorkerEnv = {
+    DB: d1,
+    APP_URL: 'http://localhost:3000',
+    ASSETS: { fetch: async () => new Response('Not Found', { status: 404 }) },
+  };
+  try {
+    // Apply migrations 0001..0005 to simulate a pre-0006 live D1 database
+    const migrationsDir = path.resolve(process.cwd(), 'migrations');
+    const pre0006Files = fs
+      .readdirSync(migrationsDir)
+      .filter((f) => f.endsWith('.sql') && !f.startsWith('0006_'))
+      .sort();
+    for (const f of pre0006Files) {
+      raw.exec(fs.readFileSync(path.join(migrationsDir, f), 'utf8'));
+    }
+
+    // Seed a legacy Candy Mind Match record with an outdated publisher ID, v1.1.0, force_update=1, and empty storeUrl
+    const now = Date.now();
+    raw
+      .prepare(
+        `INSERT INTO connected_apps (
+          app_uid, slug, name, platform, package_name, package_or_domain, status,
+          current_version, min_supported_version, force_update, admob_app_id, ads_enabled,
+          backend_namespace, settings_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        'app_candy_legacy',
+        'candy-mind-match',
+        'Candy Mind Match',
+        'android',
+        'com.cyberking.candymindmatch',
+        'com.cyberking.candymindmatch',
+        'connected',
+        '1.1.0',
+        '1.1.0',
+        1,
+        'ca-app-pub-1111111111111111~9999999999',
+        0,
+        'ns_atlas_android_app_a252cf',
+        JSON.stringify({
+          versionCode: 10,
+          adControls: {
+            ads_enabled: false,
+            use_test_ads: true,
+            banner_ads_enabled: false,
+            interstitial_ads_enabled: false,
+            show_banner_on_home: false,
+            show_banner_on_map: false,
+            show_banner_on_game: false,
+            admob_app_id: 'ca-app-pub-1111111111111111~9999999999',
+            banner_ad_unit_id: 'ca-app-pub-1111111111111111/1111111111',
+            interstitial_ad_unit_id: 'ca-app-pub-1111111111111111/2222222222',
+            rewarded_ad_unit_id: 'ca-app-pub-1111111111111111/3333333333',
+          },
+        }),
+        now,
+        now
+      );
+    const insertedApp = raw
+      .prepare(`SELECT id FROM connected_apps WHERE app_uid = 'app_candy_legacy'`)
+      .get() as { id: number };
+    raw
+      .prepare(
+        `INSERT INTO app_remote_configs (app_id, package_name, flags_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(
+        insertedApp.id,
+        'com.cyberking.candymindmatch',
+        JSON.stringify({
+          admob_app_id: 'ca-app-pub-1111111111111111~9999999999',
+          use_test_ads: true,
+          custom_feature: 'keep_me',
+        }),
+        now,
+        now
+      );
+    raw
+      .prepare(
+        `INSERT INTO app_releases (app_id, version, min_supported_version, force_update, platform, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(insertedApp.id, '1.1.0', '1.1.0', 1, 'android', 'active', now);
+
+    // Run migration 0006
+    const mig0006Sql = fs.readFileSync(path.join(migrationsDir, '0006_sync_candy_mind_match.sql'), 'utf8');
+    raw.exec(mig0006Sql);
+
+    // Fetch live remote-config via Worker handler (which also exercises seed/reconciliation without clobbering)
+    const rcRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/remote-config?package_name=com.cyberking.candymindmatch'
+    );
+    assert.equal(rcRes.status, 200);
+    const rcJson = (await rcRes.json()) as {
+      ads: Record<string, unknown>;
+      flags: Record<string, unknown>;
+      links: { play_store_url: string };
+      version_gate: {
+        current_version: string;
+        version_code: number;
+        min_supported_version: string;
+        min_supported_version_code: number;
+        force_update: boolean;
+        storeUrl: string;
+      };
+    };
+
+    assert.equal(rcJson.ads.publisher_id, 'pub-7063091077618207');
+    assert.equal(rcJson.ads.admob_app_id, 'ca-app-pub-7063091077618207~5069274987');
+    assert.equal(rcJson.ads.banner_ad_unit_id, 'ca-app-pub-7063091077618207/1182321667');
+    assert.equal(rcJson.ads.interstitial_ad_unit_id, 'ca-app-pub-7063091077618207/2422930347');
+    assert.equal(rcJson.ads.rewarded_ad_unit_id, '');
+    assert.equal(rcJson.ads.ads_enabled, true);
+    assert.equal(rcJson.ads.use_test_ads, false);
+    assert.equal(rcJson.ads.banner_ads_enabled, true);
+    assert.equal(rcJson.ads.interstitial_ads_enabled, true);
+    assert.equal(rcJson.ads.show_banner_on_home, true);
+    assert.equal(rcJson.ads.show_banner_on_map, true);
+    assert.equal(rcJson.ads.show_banner_on_game, true);
+    assert.equal(rcJson.flags.custom_feature, 'keep_me');
+    assert.equal(rcJson.version_gate.current_version, '1.2.0');
+    assert.equal(rcJson.version_gate.version_code, 11);
+    assert.equal(rcJson.version_gate.min_supported_version, '1.2.0');
+    assert.equal(rcJson.version_gate.min_supported_version_code, 11);
+    assert.equal(rcJson.version_gate.force_update, false);
+    assert.equal(
+      rcJson.version_gate.storeUrl,
+      'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch'
+    );
+    assert.equal(
+      rcJson.links.play_store_url,
+      'https://play.google.com/store/apps/details?id=com.cyberking.candymindmatch'
+    );
+  } finally {
+    raw.close();
+  }
+});
+
 
 

@@ -10,8 +10,12 @@ import {
 } from '../../db/schema.ts';
 import { toCsv } from '../../lib/csv.ts';
 import {
+  extractAppLinksConfig,
   extractAppVersionCode,
+  extractVersionGateExtraConfig,
   parseVersionCode,
+  resolveSafeForceUpdate,
+  sanitizeHttpsUrl,
   withConnectionSettings,
 } from '../../lib/packageSync.ts';
 import { sanitizeText } from '../../lib/security.ts';
@@ -693,13 +697,40 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
     const minSupportedVersion = sanitizeText(body.minSupportedVersion || version, 40);
     if (!version) return errorResponse(400, 'Version string is required.');
 
+    let existingAppForRelease: typeof connectedApps.$inferSelect | undefined;
+    let effectiveStoreUrl = '';
+    if (appId) {
+      const existingRows = await ctx.db
+        .select()
+        .from(connectedApps)
+        .where(eq(connectedApps.id, appId))
+        .limit(1);
+      existingAppForRelease = existingRows[0];
+      if (!existingAppForRelease) return errorResponse(404, 'Connected app not found.');
+      const pkg = existingAppForRelease.packageName || existingAppForRelease.packageOrDomain || '';
+      effectiveStoreUrl = sanitizeHttpsUrl(
+        extractVersionGateExtraConfig(existingAppForRelease.settingsJson, pkg).storeUrl ||
+          extractAppLinksConfig(existingAppForRelease.settingsJson, pkg).play_store_url
+      );
+      if (Boolean(body.forceUpdate) && !resolveSafeForceUpdate(true, effectiveStoreUrl)) {
+        return errorResponse(
+          400,
+          'Cannot enable forceUpdate on a release without a valid https:// Play Store / storeUrl.'
+        );
+      }
+    }
+
+    const safeForceUpdate = appId
+      ? resolveSafeForceUpdate(Boolean(body.forceUpdate), effectiveStoreUrl)
+      : Boolean(body.forceUpdate);
+
     const created = await ctx.db
       .insert(appReleases)
       .values({
         appId,
         version,
         minSupportedVersion,
-        forceUpdate: Boolean(body.forceUpdate),
+        forceUpdate: safeForceUpdate,
         platform: sanitizeText(body.platform || 'web', 20),
         releaseNotes: sanitizeText(body.releaseNotes, 2000),
         status: 'active',
@@ -708,14 +739,8 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
       .returning();
 
     let resolvedVersionCode: number | null = null;
-    if (appId) {
-      const existingRows = await ctx.db
-        .select()
-        .from(connectedApps)
-        .where(eq(connectedApps.id, appId))
-        .limit(1);
-      const existingApp = existingRows[0];
-      const prevCode = extractAppVersionCode(existingApp?.settingsJson);
+    if (appId && existingAppForRelease) {
+      const prevCode = extractAppVersionCode(existingAppForRelease.settingsJson);
       const rawCode = body.versionCode ?? body.version_code;
       const nextCode =
         rawCode !== undefined && rawCode !== null && String(rawCode).trim() !== ''
@@ -728,8 +753,8 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
         .set({
           currentVersion: version,
           minSupportedVersion,
-          forceUpdate: Boolean(body.forceUpdate),
-          settingsJson: withConnectionSettings(existingApp?.settingsJson, {
+          forceUpdate: safeForceUpdate,
+          settingsJson: withConnectionSettings(existingAppForRelease.settingsJson, {
             versionCode: nextCode,
           }),
           updatedAt: new Date(),
@@ -741,7 +766,7 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
         version,
         version_code: nextCode,
         minSupportedVersion,
-        forceUpdate: Boolean(body.forceUpdate),
+        forceUpdate: safeForceUpdate,
       });
     } else {
       const now = new Date();
@@ -791,14 +816,42 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
 
     const body = await readJsonBody<{ status?: string; forceUpdate?: boolean }>(ctx.request);
 
+    let effectivePatchStoreUrl = '';
+    if (existing[0].appId) {
+      const appRows = await ctx.db
+        .select()
+        .from(connectedApps)
+        .where(eq(connectedApps.id, existing[0].appId))
+        .limit(1);
+      const targetApp = appRows[0];
+      if (targetApp) {
+        const pkg = targetApp.packageName || targetApp.packageOrDomain || '';
+        effectivePatchStoreUrl = sanitizeHttpsUrl(
+          extractVersionGateExtraConfig(targetApp.settingsJson, pkg).storeUrl ||
+            extractAppLinksConfig(targetApp.settingsJson, pkg).play_store_url
+        );
+      }
+      if (body.forceUpdate === true && !resolveSafeForceUpdate(true, effectivePatchStoreUrl)) {
+        return errorResponse(
+          400,
+          'Cannot enable forceUpdate on a release without a valid https:// Play Store / storeUrl.'
+        );
+      }
+    }
+
     const nextStatus = ['draft', 'active', 'rolled_back'].includes(body.status || '')
       ? body.status!
       : existing[0].status;
+    const rawNextReleaseForce =
+      typeof body.forceUpdate === 'boolean' ? body.forceUpdate : existing[0].forceUpdate;
+    const nextReleaseForce = existing[0].appId
+      ? resolveSafeForceUpdate(rawNextReleaseForce, effectivePatchStoreUrl)
+      : rawNextReleaseForce;
     const updated = await ctx.db
       .update(appReleases)
       .set({
         status: nextStatus,
-        forceUpdate: typeof body.forceUpdate === 'boolean' ? body.forceUpdate : existing[0].forceUpdate,
+        forceUpdate: nextReleaseForce,
       })
       .where(eq(appReleases.id, id))
       .returning();
@@ -816,7 +869,7 @@ export function registerCommerceAndAppRoutes(router: WorkerRouter): void {
           .set({
             currentVersion: activeReleases[0].version,
             minSupportedVersion: activeReleases[0].minSupportedVersion,
-            forceUpdate: activeReleases[0].forceUpdate,
+            forceUpdate: resolveSafeForceUpdate(activeReleases[0].forceUpdate, effectivePatchStoreUrl),
             updatedAt: new Date(),
           })
           .where(eq(connectedApps.id, existing[0].appId));
