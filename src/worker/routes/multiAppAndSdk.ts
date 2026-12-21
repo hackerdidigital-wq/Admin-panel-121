@@ -66,6 +66,7 @@ import {
   redactPushSecretsFromSettingsJson,
   withUpsertedPushDeviceToken,
 } from '../../lib/pushNotifications.ts';
+import { signSdkUserToken } from '../../lib/offerAuth.ts';
 import { computeSha256, generateSessionToken, generateUid, sanitizeText } from '../../lib/security.ts';
 import { parsePaginationQuery, slugify } from '../../lib/validation.ts';
 import {
@@ -273,6 +274,31 @@ export async function dispatchWebhooksForEvent(
 
 function generateLiveApiKey(): string {
   return `aegis_live_${generateSessionToken().slice(0, 40)}`;
+}
+
+export async function ensureAppOfferClaimSecret(
+  ctx: WorkerContext,
+  app: typeof connectedApps.$inferSelect
+): Promise<{ secret: string; settingsJson: Record<string, unknown> }> {
+  const existingSettings =
+    app.settingsJson && typeof app.settingsJson === 'object' && !Array.isArray(app.settingsJson)
+      ? { ...(app.settingsJson as Record<string, unknown>) }
+      : {};
+  const existingSecret =
+    typeof existingSettings.offerClaimSecret === 'string' && existingSettings.offerClaimSecret.length >= 32
+      ? existingSettings.offerClaimSecret
+      : '';
+  if (existingSecret) {
+    return { secret: existingSecret, settingsJson: existingSettings };
+  }
+  const secret = generateSessionToken();
+  const nextSettings = { ...existingSettings, offerClaimSecret: secret };
+  await ctx.db
+    .update(connectedApps)
+    .set({ settingsJson: nextSettings, updatedAt: new Date() })
+    .where(eq(connectedApps.id, app.id));
+  app.settingsJson = nextSettings;
+  return { secret, settingsJson: nextSettings };
 }
 
 export async function authenticateSdkRequest(
@@ -2834,23 +2860,33 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       appUser = inserted[0];
     }
 
+    let nextSettingsJson =
+      app.settingsJson && typeof app.settingsJson === 'object' && !Array.isArray(app.settingsJson)
+        ? { ...(app.settingsJson as Record<string, unknown>) }
+        : {};
+
     if (validFcmToken) {
+      nextSettingsJson = withUpsertedPushDeviceToken(nextSettingsJson, {
+        token: validFcmToken,
+        externalUserId,
+        platform: app.platform,
+        appVersion: appUser.appVersion || undefined,
+        deviceModel: appUser.deviceModel || undefined,
+        updatedAt: now.toISOString(),
+      });
       await ctx.db
         .update(connectedApps)
         .set({
-          settingsJson: withUpsertedPushDeviceToken(app.settingsJson, {
-            token: validFcmToken,
-            externalUserId,
-            platform: app.platform,
-            appVersion: appUser.appVersion || undefined,
-            deviceModel: appUser.deviceModel || undefined,
-            updatedAt: now.toISOString(),
-          }),
+          settingsJson: nextSettingsJson,
           updatedAt: now,
         })
         .where(eq(connectedApps.id, app.id))
         .catch(() => {});
+      app.settingsJson = nextSettingsJson;
     }
+
+    const { secret: offerSecret } = await ensureAppOfferClaimSecret(ctx, app);
+    const userToken = await signSdkUserToken(offerSecret, app.id, appUser.externalUserId);
 
     await ctx.db
       .insert(appEvents)
@@ -2874,7 +2910,7 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
       );
     }
 
-    return jsonResponse({ user: appUser, isNew }, isNew ? 201 : 200);
+    return jsonResponse({ user: appUser, isNew, user_token: userToken }, isNew ? 201 : 200);
   });
 
   const resolveSdkAppForTelemetryWrite = async (

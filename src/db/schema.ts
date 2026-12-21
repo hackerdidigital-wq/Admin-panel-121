@@ -581,6 +581,30 @@ export const appProducts = sqliteTable(
   ]
 );
 
+export const appOfferClaims = sqliteTable(
+  'app_offer_claims',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    appId: integer('app_id')
+      .references(() => connectedApps.id, { onDelete: 'cascade' })
+      .notNull(),
+    productId: integer('product_id')
+      .references(() => appProducts.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: text('user_id').notNull(),
+    claimCount: integer('claim_count').default(1).notNull(),
+    claimedAtMs: integer('claimed_at_ms').notNull(),
+    cooldownUntilMs: integer('cooldown_until_ms'),
+    nextOfferAtMs: integer('next_offer_at_ms'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    uniqueIndex('app_offer_claims_app_prod_user_idx').on(table.appId, table.productId, table.userId),
+    index('app_offer_claims_app_user_idx').on(table.appId, table.userId),
+  ]
+);
+
 // 3. Content Management
 export const categories = sqliteTable('categories', {
   id: integer('id').primaryKey({ autoIncrement: true }),

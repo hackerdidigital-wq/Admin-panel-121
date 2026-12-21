@@ -22,6 +22,7 @@ import {
   formatBrandingForSdk,
   withAppBrandingSettings,
 } from '../../lib/appBranding.ts';
+import { extractDailyRewardsConfig } from '../../lib/dailyRewards.ts';
 import {
   extractPublicPushConfig,
   extractRegisteredPushTokens,
@@ -279,6 +280,7 @@ export function buildRemoteConfigPayload(params: {
     links,
     share,
     privacy_policy: privacyPolicy,
+    daily_rewards: extractDailyRewardsConfig(app.settingsJson, adControls.daily_bonus_enabled),
     firebase: {
       configured: Boolean(conn.firebase_project_id || conn.firebase_app_id),
       project_id: conn.firebase_project_id,

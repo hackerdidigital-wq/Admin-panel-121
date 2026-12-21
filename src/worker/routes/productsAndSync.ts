@@ -1,9 +1,11 @@
 import { and, asc, desc, eq, sql, type SQL } from 'drizzle-orm';
 import {
   appAnnouncements,
+  appOfferClaims,
   appProducts,
   appReleases,
   appRemoteConfigs,
+  appUsers,
   categories,
   connectedApps,
   contentItems,
@@ -12,6 +14,12 @@ import {
 } from '../../db/schema.ts';
 import { ensureSystemSeeded } from '../../db/seed.ts';
 import { formatBrandingForSdk } from '../../lib/appBranding.ts';
+import {
+  extractDailyRewardsConfig,
+  validateAndNormalizeDailyRewardsInput,
+  withDailyRewardsSettings,
+} from '../../lib/dailyRewards.ts';
+import { isSdkUserTokenFormat, verifySdkUserToken } from '../../lib/offerAuth.ts';
 import { extractAnnouncementMetaMap } from '../../lib/packageSync.ts';
 import {
   buildSdkMediaPath,
@@ -28,9 +36,10 @@ import {
   resolveProductPricingInput,
   sanitizeGalleryUrls,
   sanitizeProductImageUrl,
-  sanitizeProductMetadata,
   sanitizeProductSlug,
   sanitizeProductUid,
+  validateStrictProductMetadata,
+  type OfferClaimStateLike,
   type ProductRowLike,
 } from '../../lib/products.ts';
 import { hasPermission } from '../../lib/rbac.ts';
@@ -40,7 +49,11 @@ import { loadAuthenticatedAdmin, requireAppAccess, requirePermission } from '../
 import { errorResponse, jsonResponse, queryRecord, readJsonBody } from '../http.ts';
 import type { WorkerRouter } from '../router.ts';
 import type { WorkerContext } from '../types.ts';
-import { authenticateSdkRequest, dispatchWebhooksForEvent } from './multiAppAndSdk.ts';
+import {
+  authenticateSdkRequest,
+  dispatchWebhooksForEvent,
+  ensureAppOfferClaimSecret,
+} from './multiAppAndSdk.ts';
 import {
   buildRemoteConfigPayload,
   formatAnnouncementRow,
@@ -377,8 +390,9 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         continue;
       }
       summary.total += 1;
-      if (r.status === 'published') summary.published += 1;
-      else if (r.status === 'unpublished') summary.unpublished += 1;
+      const normStatus = normalizeProductStatus(r.status);
+      if (normStatus === 'published') summary.published += 1;
+      else if (normStatus === 'unpublished') summary.unpublished += 1;
       else summary.draft += 1;
       if (r.category) categoriesSet.add(r.category);
     }
@@ -388,7 +402,8 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         if (r.status !== 'deleted' && !r.deletedAt) return false;
       } else {
         if (r.status === 'deleted' || r.deletedAt) return false;
-        if (statusFilter !== 'all' && r.status !== normalizeProductStatus(statusFilter, 'published')) {
+        const normStatus = normalizeProductStatus(r.status);
+        if (statusFilter !== 'all' && normStatus !== normalizeProductStatus(statusFilter, 'published')) {
           return false;
         }
       }
@@ -404,13 +419,107 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
 
     const origin = new URL(ctx.request.url).origin;
     const pkg = app.packageName || app.packageOrDomain;
+    const nowMs = Date.now();
 
     return jsonResponse({
       appId: app.id,
       package_name: pkg,
+      server_time_ms: nowMs,
+      published_count: summary.published,
       summary,
       categories: Array.from(categoriesSet).sort(),
-      data: filtered.map((r) => formatProductForAdmin(asProductRowLike(r), origin, pkg)),
+      data: filtered.map((r) => formatProductForAdmin(asProductRowLike(r), origin, pkg, nowMs)),
+    });
+  });
+
+  // =========================================================================
+  // 2B. ADMIN PANEL: DEDICATED DAILY REWARDS REMOTE CONTROL (SEPARATE FROM OFFERS)
+  // =========================================================================
+  router.get('/api/apps/:id/daily-rewards', async (ctx: WorkerContext) => {
+    const appId = Number(ctx.params.id);
+    const permFail = await requireAppAccess(ctx, appId, 'apps.read');
+    if (permFail) return permFail;
+
+    const appRows = await ctx.db
+      .select()
+      .from(connectedApps)
+      .where(eq(connectedApps.id, appId))
+      .limit(1);
+    const app = appRows[0];
+    if (!app) return errorResponse(404, 'Connected app not found.');
+
+    const pkg = app.packageName || app.packageOrDomain;
+    const dailyRewards = extractDailyRewardsConfig(app.settingsJson);
+    return jsonResponse({
+      ok: true,
+      appId: app.id,
+      package_name: pkg,
+      daily_rewards: dailyRewards,
+      server_time_ms: Date.now(),
+    });
+  });
+
+  router.put('/api/apps/:id/daily-rewards', async (ctx: WorkerContext) => {
+    const appId = Number(ctx.params.id);
+    const permFail = await requireAppAccess(ctx, appId, 'apps.manage');
+    if (permFail) return permFail;
+
+    const appRows = await ctx.db
+      .select()
+      .from(connectedApps)
+      .where(eq(connectedApps.id, appId))
+      .limit(1);
+    const app = appRows[0];
+    if (!app) return errorResponse(404, 'Connected app not found.');
+
+    const body = await readJsonBody<Record<string, unknown>>(ctx.request);
+    const candidate =
+      body.daily_rewards && typeof body.daily_rewards === 'object' && !Array.isArray(body.daily_rewards)
+        ? body.daily_rewards
+        : body;
+
+    const current = extractDailyRewardsConfig(app.settingsJson);
+    const validation = validateAndNormalizeDailyRewardsInput(candidate, current);
+    if (!validation.ok) {
+      return errorResponse(400, validation.error);
+    }
+
+    const now = new Date();
+    const nextSettings = withDailyRewardsSettings(app.settingsJson, validation.value);
+    await ctx.db
+      .update(connectedApps)
+      .set({
+        settingsJson: nextSettings,
+        updatedAt: now,
+      })
+      .where(eq(connectedApps.id, appId));
+
+    const pkg = app.packageName || app.packageOrDomain;
+    await writeAuditLog(ctx.db, {
+      actorId: ctx.adminUser!.id,
+      actorEmail: ctx.adminUser!.email,
+      action: 'daily_rewards.updated',
+      module: 'apps',
+      targetType: 'connected_app',
+      targetId: appId,
+      details: {
+        package_name: pkg,
+        daily_bonus_enabled: validation.value.daily_bonus_enabled,
+        '2x_ad_multiplier_enabled': validation.value['2x_ad_multiplier_enabled'],
+        reset_timezone: validation.value.reset_timezone,
+        rollover_hour: validation.value.rollover_hour,
+        missed_streak_rule: validation.value.missed_streak_rule,
+      },
+      ipAddress: ctx.clientIp,
+      userAgent: ctx.userAgent,
+    });
+
+    return jsonResponse({
+      ok: true,
+      appId: app.id,
+      package_name: pkg,
+      daily_rewards: validation.value,
+      server_time_ms: now.getTime(),
     });
   });
 
@@ -451,7 +560,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       return errorResponse(400, pricing.error);
     }
 
-    const metaCheck = sanitizeProductMetadata(body.metadata);
+    const metaCheck = validateStrictProductMetadata(body.metadata, { body });
     if (metaCheck.error) {
       return errorResponse(400, metaCheck.error);
     }
@@ -647,13 +756,19 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       return errorResponse(400, pricing.error);
     }
 
-    const metaCheck =
-      body.metadata !== undefined
-        ? sanitizeProductMetadata(body.metadata)
-        : { value: existing.metadata };
+    const existingMetaObjForCheck =
+      existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+        ? (existing.metadata as Record<string, unknown>)
+        : {};
+    const metaCheck = validateStrictProductMetadata(body.metadata, {
+      body,
+      existingMetadata: existingMetaObjForCheck,
+    });
     if (metaCheck.error) {
       return errorResponse(400, metaCheck.error);
     }
+    const baseMetadataForPatch =
+      body.metadata !== undefined ? metaCheck.value : existingMetaObjForCheck;
 
     let nextImageFileId = existing.imageFileId;
     let promotedMediaPath = '';
@@ -740,7 +855,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         : {};
     const finalMetadata = resolveOfferMetadataPatch({
       body,
-      baseMetadata: metaCheck.value,
+      baseMetadata: baseMetadataForPatch,
       existingMetadata: existingMetaObj,
       nextStatus,
       nowMs,
@@ -870,8 +985,20 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
         ? (existing.metadata as Record<string, unknown>)
         : {};
+    const publishMetaCheck = validateStrictProductMetadata(existingMetaObj, {
+      body,
+      existingMetadata: existingMetaObj,
+    });
+    if (publishMetaCheck.error) {
+      return errorResponse(400, publishMetaCheck.error);
+    }
     const existingDur = parseOfferDurationHours(
-      body.duration_hours ?? body.durationHours ?? existingMetaObj.duration_hours ?? existingMetaObj.durationHours
+      body.unclaimed_duration_hours ??
+        body.duration_hours ??
+        body.durationHours ??
+        existingMetaObj.unclaimed_duration_hours ??
+        existingMetaObj.duration_hours ??
+        existingMetaObj.durationHours
     );
     const existingExpMs = parseOfferExpiresAtMs(
       existingMetaObj.expires_at_ms ??
@@ -884,7 +1011,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       (existingDur !== null && (existingExpMs === null || existingExpMs <= nowMs));
     const finalMetadata = resolveOfferMetadataPatch({
       body: shouldRefreshTimer ? { ...body, reset_offer_timer: true } : body,
-      baseMetadata: existingMetaObj,
+      baseMetadata: publishMetaCheck.value,
       existingMetadata: existingMetaObj,
       nextStatus: 'published',
       nowMs,
@@ -1073,7 +1200,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       .where(
         and(
           eq(appProducts.appId, app.id),
-          eq(appProducts.status, 'published'),
+          sql`lower(${appProducts.status}) IN ('published', 'active', 'live')`,
           sql`${appProducts.deletedAt} IS NULL`
         )
       )
@@ -1114,11 +1241,13 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       app_uid: app.appUid,
       app_name: app.name,
       package_name: packageName,
+      server_time_ms: nowMs,
       count: formatted.length,
       total_published: publishedRows.length,
+      published_count: publishedRows.length,
       categories: Array.from(categorySet).sort(),
       products: formatted,
-      synced_at: new Date().toISOString(),
+      synced_at: new Date(nowMs).toISOString(),
     });
   });
 
@@ -1139,7 +1268,7 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       .where(
         and(
           eq(appProducts.appId, app.id),
-          eq(appProducts.status, 'published'),
+          sql`lower(${appProducts.status}) IN ('published', 'active', 'live')`,
           sql`${appProducts.deletedAt} IS NULL`,
           sql`(${appProducts.id} = ${numericId} OR ${appProducts.productUid} = ${identifier} OR ${appProducts.slug} = ${identifier})`
         )
@@ -1161,60 +1290,180 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       appId: app.id,
       app_uid: app.appUid,
       package_name: packageName,
+      server_time_ms: nowMs,
       product: formatProductForSdk(asProductRowLike(row), origin, packageName, nowMs),
-      synced_at: new Date().toISOString(),
+      synced_at: new Date(nowMs).toISOString(),
     });
   });
+
+  const handleResolveVerifiedOfferUser = async (
+    ctx: WorkerContext,
+    app: typeof connectedApps.$inferSelect,
+    rawUserId: string,
+    options: { required: boolean }
+  ): Promise<{ ok: true; userId: string | null } | { ok: false; response: Response }> => {
+    const userId = sanitizeText(rawUserId, 120);
+    const headerToken = (ctx.request.headers.get('x-user-token') || '').trim();
+    const authHeader = (ctx.request.headers.get('authorization') || '').trim();
+    const bearerCandidate = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const userToken = headerToken || (isSdkUserTokenFormat(bearerCandidate) ? bearerCandidate : '');
+
+    if (!userId && !userToken) {
+      if (options.required) {
+        return {
+          ok: false,
+          response: errorResponse(401, 'user_id and valid X-User-Token are required.', {
+            code: 'USER_AUTH_REQUIRED',
+          }),
+        };
+      }
+      return { ok: true, userId: null };
+    }
+
+    if (!userId || !userToken) {
+      return {
+        ok: false,
+        response: errorResponse(401, 'Both user_id and matching X-User-Token are required.', {
+          code: 'USER_AUTH_REQUIRED',
+        }),
+      };
+    }
+
+    const { secret } = await ensureAppOfferClaimSecret(ctx, app);
+    const valid = await verifySdkUserToken(secret, app.id, userId, userToken);
+    if (!valid) {
+      return {
+        ok: false,
+        response: errorResponse(401, 'Invalid or mismatched user auth token for user_id.', {
+          code: 'INVALID_USER_TOKEN',
+        }),
+      };
+    }
+
+    const userRows = await ctx.db
+      .select({ id: appUsers.id, status: appUsers.status })
+      .from(appUsers)
+      .where(and(eq(appUsers.appId, app.id), eq(appUsers.externalUserId, userId)))
+      .limit(1);
+    if (!userRows[0]) {
+      return {
+        ok: false,
+        response: errorResponse(401, 'User account not registered for this application.', {
+          code: 'USER_NOT_FOUND',
+        }),
+      };
+    }
+    if (userRows[0].status === 'banned') {
+      return {
+        ok: false,
+        response: errorResponse(403, 'User access is banned for this application.', {
+          code: 'USER_BANNED',
+        }),
+      };
+    }
+
+    return { ok: true, userId };
+  };
 
   router.get('/api/v1/sdk/store', async (ctx: WorkerContext) => {
     const resolved = await resolveSdkAppForPackageRead(ctx);
     if (!resolved.ok) return resolved.response;
 
     const { app, packageName } = resolved;
+    const q = queryRecord(ctx);
+    const requestedUserId = sanitizeText(
+      ctx.request.headers.get('x-user-id') || q.user_id || q.userId || '',
+      120
+    );
+    const verifiedUser = await handleResolveVerifiedOfferUser(ctx, app, requestedUserId, {
+      required: false,
+    });
+    if (!verifiedUser.ok) return verifiedUser.response;
+
     const nowMs = Date.now();
     const origin = new URL(ctx.request.url).origin;
 
-    const [productRows, announcementsRows, rcRows, flagsList, releasesList] = await Promise.all([
-      ctx.db
-        .select()
-        .from(appProducts)
-        .where(
-          and(
-            eq(appProducts.appId, app.id),
-            eq(appProducts.status, 'published'),
-            sql`${appProducts.deletedAt} IS NULL`
+    const [productRows, announcementsRows, rcRows, flagsList, releasesList, userClaimsRows] =
+      await Promise.all([
+        ctx.db
+          .select()
+          .from(appProducts)
+          .where(
+            and(
+              eq(appProducts.appId, app.id),
+              sql`lower(${appProducts.status}) IN ('published', 'active', 'live')`,
+              sql`${appProducts.deletedAt} IS NULL`
+            )
           )
-        )
-        .orderBy(desc(appProducts.isFeatured), asc(appProducts.sortOrder), desc(appProducts.updatedAt))
-        .limit(200),
-      ctx.db
-        .select()
-        .from(appAnnouncements)
-        .where(
-          and(
-            eq(appAnnouncements.appId, app.id),
-            eq(appAnnouncements.active, 1),
-            sql`(${appAnnouncements.expiresAt} IS NULL OR ${appAnnouncements.expiresAt} > ${nowMs})`
+          .orderBy(desc(appProducts.isFeatured), asc(appProducts.sortOrder), desc(appProducts.updatedAt))
+          .limit(200),
+        ctx.db
+          .select()
+          .from(appAnnouncements)
+          .where(
+            and(
+              eq(appAnnouncements.appId, app.id),
+              eq(appAnnouncements.active, 1),
+              sql`(${appAnnouncements.expiresAt} IS NULL OR ${appAnnouncements.expiresAt} > ${nowMs})`
+            )
           )
-        )
-        .orderBy(desc(appAnnouncements.priority), desc(appAnnouncements.createdAt))
-        .limit(20),
-      ctx.db.select().from(appRemoteConfigs).where(eq(appRemoteConfigs.appId, app.id)).limit(1),
-      ctx.db
-        .select()
-        .from(featureFlags)
-        .where(sql`(${featureFlags.appId} = ${app.id} OR ${featureFlags.appId} IS NULL)`),
-      ctx.db
-        .select()
-        .from(appReleases)
-        .where(and(eq(appReleases.appId, app.id), eq(appReleases.status, 'active')))
-        .orderBy(desc(appReleases.createdAt))
-        .limit(1),
-    ]);
+          .orderBy(desc(appAnnouncements.priority), desc(appAnnouncements.createdAt))
+          .limit(20),
+        ctx.db.select().from(appRemoteConfigs).where(eq(appRemoteConfigs.appId, app.id)).limit(1),
+        ctx.db
+          .select()
+          .from(featureFlags)
+          .where(sql`(${featureFlags.appId} = ${app.id} OR ${featureFlags.appId} IS NULL)`),
+        ctx.db
+          .select()
+          .from(appReleases)
+          .where(and(eq(appReleases.appId, app.id), eq(appReleases.status, 'active')))
+          .orderBy(desc(appReleases.createdAt))
+          .limit(1),
+        verifiedUser.userId
+          ? ctx.db
+              .select()
+              .from(appOfferClaims)
+              .where(
+                and(
+                  eq(appOfferClaims.appId, app.id),
+                  eq(appOfferClaims.userId, verifiedUser.userId)
+                )
+              )
+          : Promise.resolve([]),
+      ]);
 
-    const products = productRows.map((r) =>
-      formatProductForSdk(asProductRowLike(r), origin, packageName, nowMs)
+    const claimsByProductId = new Map<number, OfferClaimStateLike>();
+    for (const c of userClaimsRows) {
+      claimsByProductId.set(c.productId, {
+        claimCount: c.claimCount,
+        claimedAtMs: c.claimedAtMs,
+        cooldownUntilMs: c.cooldownUntilMs,
+        nextOfferAtMs: c.nextOfferAtMs,
+      });
+    }
+
+    const allFormatted = productRows.map((r) =>
+      formatProductForSdk(
+        asProductRowLike(r),
+        origin,
+        packageName,
+        nowMs,
+        claimsByProductId.get(r.id) ?? null
+      )
     );
+    const hiddenClaimedOffers = allFormatted
+      .filter((p) => p.hidden_for_user)
+      .map((p) => ({
+        id: p.id,
+        product_id: p.product_id,
+        claim_count: p.claim_count,
+        claimed_at_ms: p.claimed_at_ms,
+        next_offer_at_ms: p.next_offer_at_ms,
+        cooldown_seconds: p.cooldown_seconds,
+        hidden: true,
+      }));
+    const products = allFormatted.filter((p) => !p.hidden_for_user);
     const offers = products.filter(
       (p) =>
         p.item_type === 'offer' ||
@@ -1234,9 +1483,11 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
       { ...app, packageName: packageName || app.packageName },
       origin
     );
+    const dailyRewards = extractDailyRewardsConfig(app.settingsJson);
 
     return jsonResponse({
       ok: true,
+      server_time_ms: nowMs,
       app: {
         id: app.id,
         app_uid: app.appUid,
@@ -1247,11 +1498,16 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         logo_url: sdkBranding.logo_url,
       },
       count: products.length,
+      published_count: allFormatted.length,
+      active_count: products.filter((p) => p.is_active).length,
+      hidden_claimed_count: hiddenClaimedOffers.length,
       categories: categoriesList,
       featured_offer_id,
       products,
       offers,
+      claimed_offers: hiddenClaimedOffers,
       packages,
+      daily_rewards: dailyRewards,
       announcements: announcementsRows.map((a) => formatAnnouncementRow(a, packageName, annMetaMap)),
       branding: sdkBranding,
       remote_config: buildRemoteConfigPayload({
@@ -1261,9 +1517,188 @@ export function registerProductsAndSyncRoutes(router: WorkerRouter): void {
         latestRelease: releasesList[0] ?? null,
         origin,
       }),
-      synced_at: new Date().toISOString(),
+      synced_at: new Date(nowMs).toISOString(),
     });
   });
+
+  // Server-side per-user Offer Claim Endpoint (atomic claim-to-expire & cooldown enforcement)
+  const handleClaimOffer = async (ctx: WorkerContext): Promise<Response> => {
+    const auth = await authenticateSdkRequest(ctx, 'commerce:write');
+    if (!auth.ok) return auth.response;
+    const { app } = auth;
+    const packageName = app.packageName || app.packageOrDomain;
+
+    const body = await readJsonBody<Record<string, unknown>>(ctx.request);
+    const rawUserId = sanitizeText(
+      String(body.user_id ?? body.userId ?? ctx.request.headers.get('x-user-id') ?? ''),
+      120
+    );
+    const verifiedUser = await handleResolveVerifiedOfferUser(ctx, app, rawUserId, {
+      required: true,
+    });
+    if (!verifiedUser.ok) return verifiedUser.response;
+    const userId = verifiedUser.userId!;
+
+    const offerIdentifier = sanitizeText(ctx.params.offerId || '', 100);
+    if (!offerIdentifier) {
+      return errorResponse(400, 'Offer identifier is required.');
+    }
+
+    const numericId = /^\d+$/.test(offerIdentifier) ? Number(offerIdentifier) : -1;
+    const productRows = await ctx.db
+      .select()
+      .from(appProducts)
+      .where(
+        and(
+          eq(appProducts.appId, app.id),
+          sql`lower(${appProducts.status}) IN ('published', 'active', 'live')`,
+          sql`${appProducts.deletedAt} IS NULL`,
+          sql`(${appProducts.id} = ${numericId} OR ${appProducts.productUid} = ${offerIdentifier} OR ${appProducts.slug} = ${offerIdentifier})`
+        )
+      )
+      .limit(1);
+
+    const product = productRows[0];
+    if (!product) {
+      return errorResponse(404, 'Published offer not found for this application.', {
+        code: 'OFFER_NOT_FOUND',
+      });
+    }
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const origin = new URL(ctx.request.url).origin;
+    const baseFormatted = formatProductForSdk(asProductRowLike(product), origin, packageName, nowMs);
+
+    if (baseFormatted.starts_at_ms !== null && nowMs < baseFormatted.starts_at_ms) {
+      return errorResponse(409, 'Offer has not started yet.', {
+        code: 'OFFER_NOT_STARTED',
+        server_time_ms: nowMs,
+        starts_at_ms: baseFormatted.starts_at_ms,
+      });
+    }
+    if (baseFormatted.expires_at_ms !== null && nowMs >= baseFormatted.expires_at_ms) {
+      return errorResponse(409, 'Offer has expired.', {
+        code: 'OFFER_EXPIRED',
+        server_time_ms: nowMs,
+        expires_at_ms: baseFormatted.expires_at_ms,
+        next_offer_at_ms: baseFormatted.next_offer_at_ms,
+      });
+    }
+
+    const existingClaimRows = await ctx.db
+      .select()
+      .from(appOfferClaims)
+      .where(
+        and(
+          eq(appOfferClaims.appId, app.id),
+          eq(appOfferClaims.productId, product.id),
+          eq(appOfferClaims.userId, userId)
+        )
+      )
+      .limit(1);
+    const existingClaim = existingClaimRows[0];
+
+    const cooldownMs = baseFormatted.cooldown_seconds * 1000;
+    const maxClaims = baseFormatted.max_claims;
+    const onClaimRule = String(
+      (product.metadata && typeof product.metadata === 'object'
+        ? (product.metadata as Record<string, unknown>).on_claim
+        : '') || ''
+    );
+
+    if (existingClaim) {
+      const stillOnCooldown =
+        existingClaim.cooldownUntilMs !== null && existingClaim.cooldownUntilMs > nowMs;
+      const reachedLimit = existingClaim.claimCount >= maxClaims;
+      if (reachedLimit && stillOnCooldown) {
+        return errorResponse(409, 'Offer already claimed and currently on cooldown for this user.', {
+          code: 'OFFER_ON_COOLDOWN',
+          server_time_ms: nowMs,
+          claimed_at_ms: existingClaim.claimedAtMs,
+          next_offer_at_ms: existingClaim.nextOfferAtMs,
+        });
+      }
+      if (
+        reachedLimit &&
+        (onClaimRule === 'hide_permanently' ||
+          (cooldownMs === 0 && existingClaim.cooldownUntilMs === null))
+      ) {
+        return errorResponse(409, 'Offer has already reached max claims for this user.', {
+          code: 'OFFER_ALREADY_CLAIMED',
+          server_time_ms: nowMs,
+          claimed_at_ms: existingClaim.claimedAtMs,
+          next_offer_at_ms: null,
+        });
+      }
+    }
+
+    const cooldownElapsed =
+      existingClaim !== undefined &&
+      existingClaim.cooldownUntilMs !== null &&
+      existingClaim.cooldownUntilMs <= nowMs;
+    const nextClaimCount = !existingClaim || cooldownElapsed ? 1 : existingClaim.claimCount + 1;
+    const reachesLimitNow = nextClaimCount >= maxClaims;
+    const cooldownUntilMs =
+      reachesLimitNow && onClaimRule !== 'hide_permanently' && cooldownMs > 0
+        ? nowMs + cooldownMs
+        : null;
+    const nextOfferAtMs = cooldownUntilMs;
+
+    if (existingClaim) {
+      await ctx.db
+        .update(appOfferClaims)
+        .set({
+          claimCount: nextClaimCount,
+          claimedAtMs: nowMs,
+          cooldownUntilMs,
+          nextOfferAtMs,
+          updatedAt: now,
+        })
+        .where(eq(appOfferClaims.id, existingClaim.id));
+    } else {
+      await ctx.db.insert(appOfferClaims).values({
+        appId: app.id,
+        productId: product.id,
+        userId,
+        claimCount: nextClaimCount,
+        claimedAtMs: nowMs,
+        cooldownUntilMs,
+        nextOfferAtMs,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    const updatedOffer = formatProductForSdk(
+      asProductRowLike(product),
+      origin,
+      packageName,
+      nowMs,
+      {
+        claimCount: nextClaimCount,
+        claimedAtMs: nowMs,
+        cooldownUntilMs,
+        nextOfferAtMs,
+      }
+    );
+
+    return jsonResponse({
+      ok: true,
+      server_time_ms: nowMs,
+      user_id: userId,
+      offer_id: product.id,
+      product_id: product.productUid,
+      claim_count: nextClaimCount,
+      claimed_at_ms: nowMs,
+      next_offer_at_ms: nextOfferAtMs,
+      hidden: updatedOffer.hidden_for_user,
+      offer: updatedOffer,
+    });
+  };
+
+  router.post('/api/v1/sdk/store/offers/:offerId/claim', handleClaimOffer);
+  router.post('/api/v1/sdk/offers/:offerId/claim', handleClaimOffer);
 
   // Dedicated Connected App Published CMS Content Feed (strictly isolated by appId/package_name)
   router.get('/api/v1/sdk/content', async (ctx: WorkerContext) => {

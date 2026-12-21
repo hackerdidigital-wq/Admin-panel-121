@@ -38,6 +38,7 @@ const ALLOWED_TABLES = new Set([
   'app_collections',
   'app_records',
   'app_products',
+  'app_offer_claims',
   'categories',
   'content_items',
   'content_versions',
@@ -66,6 +67,7 @@ const BACKUP_TABLES = [
   'app_collections',
   'app_records',
   'app_products',
+  'app_offer_claims',
   'app_users',
   'app_events',
   'webhooks',
@@ -87,6 +89,7 @@ const APP_SCOPED_BACKUP_TABLES = new Set([
   'app_collections',
   'app_records',
   'app_products',
+  'app_offer_claims',
   'app_users',
   'app_events',
   'webhooks',
@@ -101,6 +104,7 @@ const APP_SCOPED_BACKUP_TABLES = new Set([
 ]);
 
 const RESTORE_DELETE_ORDER = [
+  'app_offer_claims',
   'app_products',
   'app_records',
   'app_collections',
@@ -124,6 +128,7 @@ const RESTORE_INSERT_ORDER = [
   'app_collections',
   'app_records',
   'app_products',
+  'app_offer_claims',
   'webhooks',
   'user_app_permissions',
   'app_users',

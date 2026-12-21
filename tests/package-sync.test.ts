@@ -733,7 +733,7 @@ test('Pre-versioned legacy SQLite DB upgrades cleanly through migration 0004 wit
       const tables = await d1
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
         .all<{ name: string }>();
-      assert.equal(tables.results.length, 40);
+      assert.equal(tables.results.length, 41);
 
       const appRow = await d1
         .prepare("SELECT package_name FROM connected_apps WHERE app_uid = 'app_leg1'")

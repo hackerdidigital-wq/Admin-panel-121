@@ -466,6 +466,7 @@ export function extractPublicPushConfig(settingsJson: unknown): PublicPushConfig
  */
 export function redactPushSecretsFromSettingsJson(settingsJson: unknown): Record<string, unknown> {
   const current = { ...asRecord(settingsJson) };
+  delete current.offerClaimSecret;
   if ('pushFcmConfig' in current) {
     const publicCfg = extractPublicPushConfig(current);
     current.pushFcmConfig = {

@@ -25,6 +25,10 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+export function timingSafeEqualStrings(a: string, b: string): boolean {
+  return constantTimeEqual(encoder.encode(a), encoder.encode(b));
+}
+
 export async function computeSha256(input: string | Uint8Array): Promise<string> {
   const data = typeof input === 'string' ? encoder.encode(input) : input;
   const copy = new Uint8Array(data.byteLength);

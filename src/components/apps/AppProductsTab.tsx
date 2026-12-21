@@ -76,10 +76,19 @@ export interface AppProductItem {
   scoreSurge?: number | null;
   duration_hours?: number | null;
   durationHours?: number | null;
+  unclaimed_duration_hours?: number | null;
+  offer_type?: string;
+  max_claims?: number;
+  post_claim_hide?: boolean;
+  cooldown_seconds?: number;
+  rotation_delay_seconds?: number;
+  starts_at_ms?: number | null;
   expires_at?: string | null;
   expiresAt?: string | null;
   expires_at_ms?: number | null;
   expiresAtMs?: number | null;
+  claimed_at_ms?: number | null;
+  next_offer_at_ms?: number | null;
   is_active?: boolean;
   isActive?: boolean;
   metadata: Record<string, unknown>;
@@ -88,9 +97,29 @@ export interface AppProductItem {
   updated_at: string;
 }
 
+interface DailyRewardTierForm {
+  day: number;
+  label: string;
+  coins: number;
+  boosters: number;
+  mixers: number;
+}
+
+interface DailyRewardsConfigResponse {
+  daily_bonus_enabled: boolean;
+  '2x_ad_multiplier_enabled': boolean;
+  reset_timezone: string;
+  rollover_hour: number;
+  missed_streak_rule: 'reset_to_day_1' | 'pause' | 'grace_1_day';
+  tiers: DailyRewardTierForm[];
+  updated_at?: string;
+}
+
 interface ProductsApiResponse {
   appId: number;
   package_name: string;
+  server_time_ms?: number;
+  published_count?: number;
   summary: {
     total: number;
     published: number;
@@ -107,6 +136,15 @@ interface LiveSdkOfferOrProduct {
   product_id: string;
   slug: string;
   item_type: string;
+  offer_type?: string;
+  max_claims?: number;
+  post_claim_hide?: boolean;
+  cooldown_seconds?: number;
+  unclaimed_duration_hours?: number | null;
+  rotation_delay_seconds?: number;
+  starts_at_ms?: number | null;
+  claimed_at_ms?: number | null;
+  next_offer_at_ms?: number | null;
   name: string;
   title?: string;
   description: string;
@@ -136,16 +174,31 @@ interface LiveSdkOfferOrProduct {
 
 interface LiveSdkProductsResponse {
   ok?: boolean;
+  server_time_ms?: number;
   app_name?: string;
   package_name?: string;
   count?: number;
+  published_count?: number;
+  active_count?: number;
+  hidden_claimed_count?: number;
   categories?: string[];
   featured_offer_id?: number | null;
   synced_at?: string;
   products?: LiveSdkOfferOrProduct[];
   offers?: LiveSdkOfferOrProduct[];
+  daily_rewards?: DailyRewardsConfigResponse;
   error?: string;
 }
+
+const DEFAULT_DAILY_TIERS: DailyRewardTierForm[] = [
+  { day: 1, label: 'Day 1', coins: 100, boosters: 0, mixers: 0 },
+  { day: 2, label: 'Day 2', coins: 150, boosters: 1, mixers: 0 },
+  { day: 3, label: 'Day 3', coins: 200, boosters: 1, mixers: 1 },
+  { day: 4, label: 'Day 4', coins: 250, boosters: 2, mixers: 1 },
+  { day: 5, label: 'Day 5', coins: 350, boosters: 2, mixers: 1 },
+  { day: 6, label: 'Day 6', coins: 500, boosters: 3, mixers: 2 },
+  { day: 7, label: 'Day 7 Jackpot', coins: 1000, boosters: 4, mixers: 3 },
+];
 
 export const AppProductsTab: React.FC<{
   appId: number;
@@ -205,9 +258,31 @@ export const AppProductsTab: React.FC<{
   const [bonusMixers, setBonusMixers] = useState('');
   const [scoreSurge, setScoreSurge] = useState('');
   const [durationHours, setDurationHours] = useState('');
+  const [offerType, setOfferType] = useState<
+    'standard' | 'timed_offer' | 'flash_offer' | 'daily_offer' | 'one_time_offer' | 'recurring_offer'
+  >('standard');
+  const [maxClaims, setMaxClaims] = useState('1');
+  const [postClaimHide, setPostClaimHide] = useState(true);
+  const [cooldownSeconds, setCooldownSeconds] = useState('0');
+  const [rotationDelaySeconds, setRotationDelaySeconds] = useState('3600');
+  const [startsAtMsInput, setStartsAtMsInput] = useState('');
   const [expiresAtInput, setExpiresAtInput] = useState('');
   const [resetOfferTimer, setResetOfferTimer] = useState(false);
   const [metadataText, setMetadataText] = useState('{}');
+  const [formValidationError, setFormValidationError] = useState<string | null>(null);
+
+  // Daily Rewards Remote Control state (separate from offer metadata)
+  const [dailyLoading, setDailyLoading] = useState(false);
+  const [dailySaving, setDailySaving] = useState(false);
+  const [dailyError, setDailyError] = useState<string | null>(null);
+  const [dailyConfig, setDailyConfig] = useState<DailyRewardsConfigResponse>({
+    daily_bonus_enabled: true,
+    '2x_ad_multiplier_enabled': true,
+    reset_timezone: 'UTC',
+    rollover_hour: 0,
+    missed_streak_rule: 'reset_to_day_1',
+    tiers: DEFAULT_DAILY_TIERS,
+  });
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
@@ -229,10 +304,12 @@ export const AppProductsTab: React.FC<{
     setLoading(true);
     try {
       const res = await apiRequest<ProductsApiResponse>(`/apps/${appId}/products`);
-      setProducts(res.data || []);
+      const rows = res.data || [];
+      const publishedFromRows = rows.filter((p) => p.status === 'published' || p.status === 'active' || p.status === 'live').length;
+      setProducts(rows);
       setSummary({
-        total: res.summary?.total ?? res.data.length,
-        published: res.summary?.published ?? 0,
+        total: res.summary?.total ?? rows.length,
+        published: res.published_count ?? res.summary?.published ?? publishedFromRows,
         draft: res.summary?.draft ?? 0,
         unpublished: res.summary?.unpublished ?? 0,
       });
@@ -248,9 +325,27 @@ export const AppProductsTab: React.FC<{
     }
   }, [appId, pushToast]);
 
+  const loadDailyRewards = useCallback(async () => {
+    setDailyLoading(true);
+    setDailyError(null);
+    try {
+      const res = await apiRequest<{ daily_rewards: DailyRewardsConfigResponse }>(
+        `/apps/${appId}/daily-rewards`
+      );
+      if (res.daily_rewards) {
+        setDailyConfig(res.daily_rewards);
+      }
+    } catch (err) {
+      setDailyError(err instanceof Error ? err.message : 'Failed to load Daily Rewards config.');
+    } finally {
+      setDailyLoading(false);
+    }
+  }, [appId]);
+
   useEffect(() => {
     void loadProducts();
-  }, [loadProducts]);
+    void loadDailyRewards();
+  }, [loadProducts, loadDailyRewards]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -275,9 +370,16 @@ export const AppProductsTab: React.FC<{
     setBonusMixers('');
     setScoreSurge('');
     setDurationHours('');
+    setOfferType('standard');
+    setMaxClaims('1');
+    setPostClaimHide(true);
+    setCooldownSeconds('0');
+    setRotationDelaySeconds('3600');
+    setStartsAtMsInput('');
     setExpiresAtInput('');
     setResetOfferTimer(false);
     setMetadataText('{}');
+    setFormValidationError(null);
   };
 
   const openCreateForm = () => {
@@ -287,10 +389,15 @@ export const AppProductsTab: React.FC<{
 
   const apply24hFlashOfferPreset = () => {
     setItemType('offer');
+    setOfferType('flash_offer');
+    setMaxClaims('1');
+    setPostClaimHide(true);
+    setCooldownSeconds('21600');
+    setRotationDelaySeconds('3600');
     setCategory((prev) => (prev === 'general' || !prev.trim() ? 'offers' : prev));
     setDurationHours('24');
     setOfferLabel((prev) => prev.trim() || '24H FLASH OFFER');
-    setCtaLabel((prev) => prev.trim() || 'Claim 24h Boost');
+    setCtaLabel((prev) => prev.trim() || 'Claim Offer');
     setBonusMoves((prev) => prev.trim() || '5');
     setBonusMixers((prev) => prev.trim() || '1');
     setScoreSurge((prev) => prev.trim() || '2');
@@ -298,6 +405,7 @@ export const AppProductsTab: React.FC<{
     setStatus('published');
     setIsFeatured(true);
     setResetOfferTimer(true);
+    setFormValidationError(null);
   };
 
   const openEditForm = (item: AppProductItem) => {
@@ -333,11 +441,20 @@ export const AppProductsTab: React.FC<{
     setBonusMixers(bmix !== null && bmix !== undefined ? String(bmix) : '');
     const ss = item.score_surge ?? item.scoreSurge;
     setScoreSurge(ss !== null && ss !== undefined ? String(ss) : '');
-    const dh = item.duration_hours ?? item.durationHours;
+    const dh = item.unclaimed_duration_hours ?? item.duration_hours ?? item.durationHours;
     setDurationHours(dh !== null && dh !== undefined ? String(dh) : '');
+    setOfferType(
+      (item.offer_type as typeof offerType) || (item.item_type === 'offer' ? 'timed_offer' : 'standard')
+    );
+    setMaxClaims(String(item.max_claims ?? 1));
+    setPostClaimHide(item.post_claim_hide ?? true);
+    setCooldownSeconds(String(item.cooldown_seconds ?? 0));
+    setRotationDelaySeconds(String(item.rotation_delay_seconds ?? 0));
+    setStartsAtMsInput(item.starts_at_ms ? String(item.starts_at_ms) : '');
     setExpiresAtInput(item.expires_at || item.expiresAt || '');
     setResetOfferTimer(false);
     setMetadataText(JSON.stringify(item.metadata || {}, null, 2));
+    setFormValidationError(null);
     setShowForm(true);
   };
 
@@ -407,17 +524,22 @@ export const AppProductsTab: React.FC<{
       return;
     }
 
+    setFormValidationError(null);
     let parsedMetadata: Record<string, unknown> = {};
     if (metadataText.trim()) {
       try {
         const parsed = JSON.parse(metadataText) as unknown;
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          pushToast({ type: 'error', title: 'Custom metadata must be a JSON object.' });
+          const msg = 'Custom metadata must be a JSON object.';
+          setFormValidationError(msg);
+          pushToast({ type: 'error', title: msg });
           return;
         }
         parsedMetadata = parsed as Record<string, unknown>;
       } catch {
-        pushToast({ type: 'error', title: 'Invalid JSON syntax in Custom Metadata.' });
+        const msg = 'Invalid JSON syntax in Custom Metadata.';
+        setFormValidationError(msg);
+        pushToast({ type: 'error', title: msg });
         return;
       }
     }
@@ -428,11 +550,22 @@ export const AppProductsTab: React.FC<{
       const parsedBonusMixers = bonusMixers.trim() === '' ? null : Number(bonusMixers);
       const parsedScoreSurge = scoreSurge.trim() === '' ? null : Number(scoreSurge);
       const parsedDurationHours = durationHours.trim() === '' ? null : Number(durationHours);
+      const parsedMaxClaims = maxClaims.trim() === '' ? 1 : Number(maxClaims);
+      const parsedCooldownSeconds = cooldownSeconds.trim() === '' ? 0 : Number(cooldownSeconds);
+      const parsedRotationDelaySeconds =
+        rotationDelaySeconds.trim() === '' ? 0 : Number(rotationDelaySeconds);
+      const parsedStartsAtMs = startsAtMsInput.trim() === '' ? null : Number(startsAtMsInput);
 
       const payload: Record<string, unknown> = {
         productUid: productUid.trim() || undefined,
         name: name.trim(),
         itemType,
+        offer_type: offerType,
+        max_claims: parsedMaxClaims,
+        post_claim_hide: postClaimHide,
+        cooldown_seconds: parsedCooldownSeconds,
+        rotation_delay_seconds: parsedRotationDelaySeconds,
+        starts_at_ms: parsedStartsAtMs,
         category: category.trim() || 'general',
         price: price.trim() === '' ? 0 : Number(price),
         offerPrice: offerPrice.trim() === '' ? null : Number(offerPrice),
@@ -454,6 +587,7 @@ export const AppProductsTab: React.FC<{
         bonus_mixers: parsedBonusMixers,
         score_surge: parsedScoreSurge,
         duration_hours: parsedDurationHours,
+        unclaimed_duration_hours: parsedDurationHours,
         reset_offer_timer: resetOfferTimer,
         metadata: parsedMetadata,
       };
@@ -495,17 +629,49 @@ export const AppProductsTab: React.FC<{
       resetForm();
       await loadProducts();
       await onDataChanged?.();
-      if (sdkResponse !== null) {
+      if (sdkResponse !== null || sdkStoreResponse !== null) {
         await runLiveSdkCheck(true);
       }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Validation failed.';
+      setFormValidationError(msg);
       pushToast({
         type: 'error',
         title: 'Could not save product',
-        description: err instanceof Error ? err.message : undefined,
+        description: msg,
       });
     } finally {
       setSavingProduct(false);
+    }
+  };
+
+  const handleSaveDailyRewards = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDailySaving(true);
+    setDailyError(null);
+    try {
+      const res = await apiRequest<{ daily_rewards: DailyRewardsConfigResponse }>(
+        `/apps/${appId}/daily-rewards`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(dailyConfig),
+        }
+      );
+      setDailyConfig(res.daily_rewards);
+      pushToast({
+        type: 'success',
+        title: 'Daily Rewards config saved & synced to /api/v1/sdk/store',
+      });
+      await onDataChanged?.();
+      if (sdkStoreResponse !== null) {
+        await runLiveSdkCheck(true);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save Daily Rewards config.';
+      setDailyError(msg);
+      pushToast({ type: 'error', title: 'Daily Rewards save rejected', description: msg });
+    } finally {
+      setDailySaving(false);
     }
   };
 
@@ -693,16 +859,33 @@ export const AppProductsTab: React.FC<{
               Products, Offers &amp; Storefront Catalog ({packageName})
             </h2>
             <p className="text-slate-500 dark:text-slate-400">
-              Only <strong>Published</strong> items sync immediately to{' '}
+              Published items sync immediately to{' '}
               <code className="mx-0.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-800 dark:bg-slate-800 dark:text-slate-200">
-                {sdkProductsUrl}
+                {sdkStoreUrl}
               </code>
               . Draft, unpublished, and deleted items stay hidden.
             </p>
+            <div className="inline-flex flex-wrap items-center gap-1.5 rounded border border-amber-200 bg-amber-50/70 px-2.5 py-1 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
+              <span className="font-semibold">Android Sync Note:</span>
+              <span>
+                <code className="font-mono">/api/v1/sdk/products</code> is not currently consumed by{' '}
+                <code className="font-mono">AegisClient.kt</code> — Android reads{' '}
+                <code className="font-mono">/api/v1/sdk/store</code>.
+              </span>
+            </div>
             <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] font-mono">
               <span className="text-emerald-700 dark:text-emerald-400">
-                {summary.published} published live
+                {Math.max(
+                  summary.published,
+                  products.filter((p) => p.status === 'published').length
+                )}{' '}
+                published live
               </span>
+              {sdkStoreResponse?.published_count !== undefined && (
+                <span className="text-blue-700 dark:text-blue-400">
+                  /store live: {sdkStoreResponse.published_count}
+                </span>
+              )}
               <span className="text-slate-600 dark:text-slate-400">{summary.draft} drafts</span>
               <span className="text-amber-700 dark:text-amber-400">
                 {summary.unpublished} unpublished
@@ -931,15 +1114,15 @@ export const AppProductsTab: React.FC<{
             </div>
           </div>
 
-          {/* 24h Timed Offer & Boost Rewards */}
+          {/* Explicit Offer Lifecycle, Claim-to-Expire & Cooldown */}
           <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/40 p-3.5 dark:border-blue-900/50 dark:bg-blue-950/20">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="font-semibold text-slate-900 dark:text-slate-100">
-                  24-Hour Timed Offer &amp; In-Game Rewards (<code className="font-mono text-[11px]">/api/v1/sdk/store</code>)
+                  Offer Lifecycle, Claim-to-Expire &amp; Rewards (<code className="font-mono text-[11px]">/api/v1/sdk/store</code>)
                 </h4>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Configure duration, live countdown expiry, CTA button label, bonus moves, and score surge for Candy Mind Match offers.
+                  Explicit backend-enforced lifecycle fields: per-user claims, cooldown after claim, unclaimed expiry duration, and rotation delay.
                 </p>
               </div>
               <button
@@ -952,7 +1135,133 @@ export const AppProductsTab: React.FC<{
               </button>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {formValidationError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                {formValidationError}
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label htmlFor="prod-offer-type" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Offer Type (<code className="font-mono text-[10px]">offer_type</code>)
+                </label>
+                <select
+                  id="prod-offer-type"
+                  value={offerType}
+                  onChange={(e) => setOfferType(e.target.value as typeof offerType)}
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="standard">standard</option>
+                  <option value="timed_offer">timed_offer</option>
+                  <option value="flash_offer">flash_offer</option>
+                  <option value="daily_offer">daily_offer</option>
+                  <option value="one_time_offer">one_time_offer</option>
+                  <option value="recurring_offer">recurring_offer</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="prod-max-claims" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Max Claims (<code className="font-mono text-[10px]">max_claims</code>)
+                </label>
+                <input
+                  id="prod-max-claims"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={maxClaims}
+                  onChange={(e) => setMaxClaims(e.target.value)}
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-cooldown-seconds" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Cooldown After Claim (sec) {Number(cooldownSeconds) > 0 && `= ${(Number(cooldownSeconds) / 3600).toFixed(1)}h`}
+                </label>
+                <input
+                  id="prod-cooldown-seconds"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={cooldownSeconds}
+                  onChange={(e) => setCooldownSeconds(e.target.value)}
+                  placeholder="21600 (6h)"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-rotation-delay" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Unclaimed Rotation Delay (sec) {Number(rotationDelaySeconds) > 0 && `= ${(Number(rotationDelaySeconds) / 3600).toFixed(1)}h`}
+                </label>
+                <input
+                  id="prod-rotation-delay"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={rotationDelaySeconds}
+                  onChange={(e) => setRotationDelaySeconds(e.target.value)}
+                  placeholder="3600 (1h)"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label htmlFor="prod-duration-hours" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Unclaimed Duration (Hours)
+                </label>
+                <input
+                  id="prod-duration-hours"
+                  type="number"
+                  min="0.5"
+                  step="0.5"
+                  max="8760"
+                  value={durationHours}
+                  onChange={(e) => setDurationHours(e.target.value)}
+                  placeholder="24"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-starts-at-ms" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Starts At ms (optional)
+                </label>
+                <input
+                  id="prod-starts-at-ms"
+                  value={startsAtMsInput}
+                  onChange={(e) => setStartsAtMsInput(e.target.value)}
+                  disabled={resetOfferTimer}
+                  placeholder="Auto on publish"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-[11px] disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label htmlFor="prod-expires-at" className="block font-medium text-slate-700 dark:text-slate-300">
+                  Expires At ISO / ms (optional)
+                </label>
+                <input
+                  id="prod-expires-at"
+                  value={expiresAtInput}
+                  onChange={(e) => setExpiresAtInput(e.target.value)}
+                  disabled={resetOfferTimer}
+                  placeholder="Auto from unclaimed_duration_hours"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-[11px] disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div className="flex items-end pb-2">
+                <label className="inline-flex items-center gap-2 font-medium text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={postClaimHide}
+                    onChange={(e) => setPostClaimHide(e.target.checked)}
+                  />
+                  <span>Hide after claim (<code className="font-mono text-[10px]">post_claim_hide</code>)</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label htmlFor="prod-cta-label" className="block font-medium text-slate-700 dark:text-slate-300">
                   CTA Button Label
@@ -961,7 +1270,7 @@ export const AppProductsTab: React.FC<{
                   id="prod-cta-label"
                   value={ctaLabel}
                   onChange={(e) => setCtaLabel(e.target.value)}
-                  placeholder="Claim 24h Boost"
+                  placeholder="Claim Offer"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -1006,34 +1315,6 @@ export const AppProductsTab: React.FC<{
                   onChange={(e) => setScoreSurge(e.target.value)}
                   placeholder="2"
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label htmlFor="prod-duration-hours" className="block font-medium text-slate-700 dark:text-slate-300">
-                  Duration (Hours)
-                </label>
-                <input
-                  id="prod-duration-hours"
-                  type="number"
-                  min="1"
-                  max="720"
-                  value={durationHours}
-                  onChange={(e) => setDurationHours(e.target.value)}
-                  placeholder="24"
-                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label htmlFor="prod-expires-at" className="block font-medium text-slate-700 dark:text-slate-300">
-                  Expires At ISO (optional)
-                </label>
-                <input
-                  id="prod-expires-at"
-                  value={expiresAtInput}
-                  onChange={(e) => setExpiresAtInput(e.target.value)}
-                  disabled={resetOfferTimer}
-                  placeholder="Auto from duration_hours"
-                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-[11px] disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
             </div>
@@ -1121,16 +1402,22 @@ export const AppProductsTab: React.FC<{
             </div>
             <div>
               <label htmlFor="prod-meta" className="block font-medium text-slate-700 dark:text-slate-300">
-                Custom Metadata JSON
+                Strict Metadata JSON (canonical keys validated server-side)
               </label>
               <textarea
                 id="prod-meta"
-                rows={3}
+                rows={4}
                 value={metadataText}
-                onChange={(e) => setMetadataText(e.target.value)}
-                placeholder='{"coins": 500, "badge": "popular"}'
+                onChange={(e) => {
+                  setMetadataText(e.target.value);
+                  setFormValidationError(null);
+                }}
+                placeholder='{"on_claim":"hide_and_cooldown","on_unclaimed_expiry":"rotate_after_delay","booster_qty":2,"cooldown_hours":6,"unclaimed_duration_hours":24,"next_offer_delay_hours":1,"bonus_coins":250,"color_bomb":1,"crystal_smash":1}'
                 className="mt-1 w-full rounded-lg border border-slate-200 p-2.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950"
               />
+              <p className="mt-1 font-mono text-[10px] text-slate-500">
+                Keys: on_claim, on_unclaimed_expiry, booster_qty, cooldown_hours, unclaimed_duration_hours, next_offer_delay_hours, bonus_coins, color_bomb, crystal_smash
+              </p>
             </div>
           </div>
 
@@ -1398,6 +1685,213 @@ export const AppProductsTab: React.FC<{
         )}
       </section>
 
+      {/* Dedicated Daily Rewards Remote Control (separate from offer metadata) */}
+      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div>
+            <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Daily Rewards Remote Control
+            </h3>
+            <p className="text-slate-500">
+              Dedicated 7-day reward config synced to <code className="font-mono text-[11px]">/api/v1/sdk/store</code> &amp; <code className="font-mono text-[11px]">/api/v1/sdk/remote-config</code> (separate from offer metadata).
+            </p>
+          </div>
+          {dailyLoading && <span className="font-mono text-[11px] text-slate-500">Loading...</span>}
+        </div>
+
+        {dailyError && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+            {dailyError}
+          </div>
+        )}
+
+        <form onSubmit={handleSaveDailyRewards} className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <input
+                type="checkbox"
+                disabled={!canManage}
+                checked={dailyConfig.daily_bonus_enabled}
+                onChange={(e) =>
+                  setDailyConfig((prev) => ({ ...prev, daily_bonus_enabled: e.target.checked }))
+                }
+              />
+              <span className="font-mono text-[11px]">daily_bonus_enabled</span>
+            </label>
+            <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-700">
+              <input
+                type="checkbox"
+                disabled={!canManage}
+                checked={dailyConfig['2x_ad_multiplier_enabled']}
+                onChange={(e) =>
+                  setDailyConfig((prev) => ({
+                    ...prev,
+                    '2x_ad_multiplier_enabled': e.target.checked,
+                  }))
+                }
+              />
+              <span className="font-mono text-[11px]">2x_ad_multiplier_enabled</span>
+            </label>
+            <div>
+              <label htmlFor="daily-tz" className="block font-medium text-slate-700 dark:text-slate-300">
+                Reset Timezone (IANA)
+              </label>
+              <input
+                id="daily-tz"
+                disabled={!canManage}
+                value={dailyConfig.reset_timezone}
+                onChange={(e) =>
+                  setDailyConfig((prev) => ({ ...prev, reset_timezone: e.target.value }))
+                }
+                placeholder="UTC"
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label htmlFor="daily-rollover" className="block font-medium text-slate-700 dark:text-slate-300">
+                Rollover Hour (0–23)
+              </label>
+              <input
+                id="daily-rollover"
+                type="number"
+                min="0"
+                max="23"
+                disabled={!canManage}
+                value={dailyConfig.rollover_hour}
+                onChange={(e) =>
+                  setDailyConfig((prev) => ({
+                    ...prev,
+                    rollover_hour: Number(e.target.value) || 0,
+                  }))
+                }
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label htmlFor="daily-streak-rule" className="block font-medium text-slate-700 dark:text-slate-300">
+                Missed-Streak Rule
+              </label>
+              <select
+                id="daily-streak-rule"
+                disabled={!canManage}
+                value={dailyConfig.missed_streak_rule}
+                onChange={(e) =>
+                  setDailyConfig((prev) => ({
+                    ...prev,
+                    missed_streak_rule: e.target.value as DailyRewardsConfigResponse['missed_streak_rule'],
+                  }))
+                }
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="reset_to_day_1">reset_to_day_1</option>
+                <option value="pause">pause</option>
+                <option value="grace_1_day">grace_1_day</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left font-mono text-[11px]">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-700">
+                  <th className="py-1.5 pr-3">Day</th>
+                  <th className="py-1.5 pr-3">Label</th>
+                  <th className="py-1.5 pr-3">Coins</th>
+                  <th className="py-1.5 pr-3">Boosters</th>
+                  <th className="py-1.5 pr-3">Mixers</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {dailyConfig.tiers.map((tier, idx) => (
+                  <tr key={`day-${tier.day}`}>
+                    <td className="py-1.5 pr-3 font-semibold">Day {tier.day}</td>
+                    <td className="py-1.5 pr-3">
+                      <input
+                        disabled={!canManage}
+                        value={tier.label}
+                        onChange={(e) =>
+                          setDailyConfig((prev) => ({
+                            ...prev,
+                            tiers: prev.tiers.map((t, i) =>
+                              i === idx ? { ...t, label: e.target.value } : t
+                            ),
+                          }))
+                        }
+                        className="h-8 w-full min-w-[120px] rounded border border-slate-200 px-2 font-sans dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </td>
+                    <td className="py-1.5 pr-3">
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={!canManage}
+                        value={tier.coins}
+                        onChange={(e) =>
+                          setDailyConfig((prev) => ({
+                            ...prev,
+                            tiers: prev.tiers.map((t, i) =>
+                              i === idx ? { ...t, coins: Math.max(0, Math.floor(Number(e.target.value) || 0)) } : t
+                            ),
+                          }))
+                        }
+                        className="h-8 w-24 rounded border border-slate-200 px-2 dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </td>
+                    <td className="py-1.5 pr-3">
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={!canManage}
+                        value={tier.boosters}
+                        onChange={(e) =>
+                          setDailyConfig((prev) => ({
+                            ...prev,
+                            tiers: prev.tiers.map((t, i) =>
+                              i === idx ? { ...t, boosters: Math.max(0, Math.floor(Number(e.target.value) || 0)) } : t
+                            ),
+                          }))
+                        }
+                        className="h-8 w-24 rounded border border-slate-200 px-2 dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </td>
+                    <td className="py-1.5 pr-3">
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={!canManage}
+                        value={tier.mixers}
+                        onChange={(e) =>
+                          setDailyConfig((prev) => ({
+                            ...prev,
+                            tiers: prev.tiers.map((t, i) =>
+                              i === idx ? { ...t, mixers: Math.max(0, Math.floor(Number(e.target.value) || 0)) } : t
+                            ),
+                          }))
+                        }
+                        className="h-8 w-24 rounded border border-slate-200 px-2 dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {canManage && (
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={dailySaving}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {dailySaving ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                {dailySaving ? 'Saving Daily Rewards...' : 'Save Daily Rewards Config'}
+              </button>
+            </div>
+          )}
+        </form>
+      </section>
+
       {/* Live Connected App API Sync Preview */}
       <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1413,41 +1907,48 @@ export const AppProductsTab: React.FC<{
             <button
               type="button"
               onClick={async () => {
-                const full = `${window.location.origin}${sdkProductsUrl}`;
+                const full = `${window.location.origin}${sdkStoreUrl}`;
                 await navigator.clipboard.writeText(full).catch(() => {});
                 setCopiedEndpoint(true);
-                pushToast({ type: 'success', title: 'Copied live SDK Products URL' });
+                pushToast({ type: 'success', title: 'Copied live SDK Store URL' });
                 setTimeout(() => setCopiedEndpoint(false), 1800);
               }}
               className="inline-flex h-8 items-center gap-1.5 rounded border border-slate-200 px-2.5 font-mono text-[11px] hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
             >
               {copiedEndpoint ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-              Copy API URL
+              Copy Store URL
             </button>
             <a
-              href={sdkProductsUrl}
+              href={sdkStoreUrl}
               target="_blank"
               rel="noreferrer"
               className="inline-flex h-8 items-center gap-1 rounded border border-slate-200 px-2.5 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <ExternalLink className="h-3 w-3" />
-              Open JSON
+              Open /store JSON
             </a>
           </div>
         </div>
 
         <div className="space-y-1.5 rounded-lg bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700 dark:bg-slate-950 dark:text-slate-300">
-          <div>GET {sdkProductsUrl}</div>
-          <div>GET {sdkStoreUrl}</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>GET {sdkStoreUrl}</span>
+            <span className="text-emerald-700 dark:text-emerald-400">Active (Android AegisClient.kt)</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500">
+            <span>GET {sdkProductsUrl}</span>
+            <span className="text-amber-700 dark:text-amber-400">Not consumed by AegisClient.kt</span>
+          </div>
         </div>
 
         {(sdkResponse || sdkStoreResponse) && (
           <div className="space-y-3 pt-1">
             <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
               <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                /products HTTP {sdkHttpStatus} ({sdkResponse?.count ?? 0}) · /store HTTP {sdkStoreStatus} (
+                /store HTTP {sdkStoreStatus} ({sdkStoreResponse?.published_count ?? sdkStoreResponse?.count ?? 0} published,{' '}
                 {sdkStoreResponse?.offers?.length ?? 0} offers, featured_offer_id:{' '}
-                {sdkStoreResponse?.featured_offer_id ?? 'null'})
+                {sdkStoreResponse?.featured_offer_id ?? 'null'}, server_time_ms:{' '}
+                {sdkStoreResponse?.server_time_ms ?? 'n/a'}) · /products HTTP {sdkHttpStatus} ({sdkResponse?.count ?? 0})
               </span>
               {(sdkStoreResponse?.synced_at || sdkResponse?.synced_at) && (
                 <span className="text-slate-500">
@@ -1462,7 +1963,7 @@ export const AppProductsTab: React.FC<{
             {Array.isArray(sdkStoreResponse?.offers) && sdkStoreResponse.offers.length > 0 && (
               <div className="space-y-2">
                 <p className="font-semibold text-slate-700 dark:text-slate-300">
-                  Live 24h Store Offers (<code className="font-mono">/api/v1/sdk/store</code>)
+                  Live Store Offers (<code className="font-mono">/api/v1/sdk/store</code>)
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {sdkStoreResponse.offers.map((offer) => (
@@ -1483,47 +1984,22 @@ export const AppProductsTab: React.FC<{
                         </span>
                       </div>
                       <p className="font-mono text-[10px] text-slate-500">
-                        id: {offer.id} · badge: {offer.badge || '-'} · cta: {offer.cta_label || '-'}
+                        id: {offer.id} · type: {offer.offer_type ?? 'timed_offer'} · max_claims: {offer.max_claims ?? 1} · hide: {String(offer.post_claim_hide ?? true)}
+                      </p>
+                      <p className="font-mono text-[10px] text-slate-500">
+                        cooldown_s: {offer.cooldown_seconds ?? 0} · dur_h: {offer.unclaimed_duration_hours ?? offer.duration_hours ?? 24} · rot_s: {offer.rotation_delay_seconds ?? 0}
                       </p>
                       <p className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                        +{offer.bonus_moves ?? 0} moves · +{offer.bonus_mixers ?? 0} mixers · {offer.score_surge ?? 1}x surge ·{' '}
-                        {offer.duration_hours ?? 24}h
+                        +{offer.bonus_moves ?? 0} moves · +{offer.bonus_mixers ?? 0} mixers · {offer.score_surge ?? 1}x surge
                       </p>
-                      {offer.expires_at && (
+                      {offer.expires_at_ms && (
                         <p className="truncate font-mono text-[10px] text-slate-500">
-                          expires_at: {offer.expires_at}
+                          expires_at_ms: {offer.expires_at_ms} · next_offer_at_ms: {offer.next_offer_at_ms ?? 'null'}
                         </p>
                       )}
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
-
-            {Array.isArray(sdkResponse?.products) && sdkResponse.products.length > 0 && (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {sdkResponse.products.map((sp) => (
-                  <div
-                    key={sp.product_id}
-                    className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 dark:border-slate-800"
-                  >
-                    <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950">
-                      {sp.image_url ? (
-                        <img src={sp.image_url} alt={sp.name} className="h-full w-full object-cover" />
-                      ) : (
-                        <Package className="h-4 w-4 text-slate-400" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="truncate font-semibold text-slate-900 dark:text-slate-100">{sp.name}</p>
-                      <p className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                        {sp.currency} {sp.effective_price.toFixed(2)}
-                        {sp.is_on_sale ? ` (${sp.discount_percent}% OFF)` : ''}
-                      </p>
-                      <p className="truncate font-mono text-[10px] text-slate-400">{sp.product_id}</p>
-                    </div>
-                  </div>
-                ))}
               </div>
             )}
 
@@ -1548,7 +2024,7 @@ export const AppProductsTab: React.FC<{
                     : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
                 }`}
               >
-                /api/v1/sdk/products JSON
+                /api/v1/sdk/products JSON (not read by Android)
               </button>
             </div>
 

@@ -238,40 +238,553 @@ export function sanitizeGalleryUrls(raw: unknown): string[] {
   return out;
 }
 
+export const OFFER_TYPES = [
+  'standard',
+  'timed_offer',
+  'flash_offer',
+  'daily_offer',
+  'one_time_offer',
+  'recurring_offer',
+] as const;
+export type OfferType = (typeof OFFER_TYPES)[number];
+
+export const ON_CLAIM_BEHAVIORS = [
+  'hide_and_cooldown',
+  'hide_permanently',
+  'keep_visible_claimed',
+  'expire_immediately',
+] as const;
+export type OnClaimBehavior = (typeof ON_CLAIM_BEHAVIORS)[number];
+
+export const ON_UNCLAIMED_EXPIRY_BEHAVIORS = [
+  'rotate_after_delay',
+  'hide',
+  'restart_immediately',
+] as const;
+export type OnUnclaimedExpiryBehavior = (typeof ON_UNCLAIMED_EXPIRY_BEHAVIORS)[number];
+
+export const CANONICAL_OFFER_METADATA_KEYS = [
+  'on_claim',
+  'on_unclaimed_expiry',
+  'booster_qty',
+  'cooldown_hours',
+  'unclaimed_duration_hours',
+  'next_offer_delay_hours',
+  'bonus_coins',
+  'color_bomb',
+  'crystal_smash',
+] as const;
+
+export const ALLOWED_LIFECYCLE_METADATA_KEYS = [
+  'offer_type',
+  'max_claims',
+  'post_claim_hide',
+  'cooldown_seconds',
+  'rotation_delay_seconds',
+  'starts_at_ms',
+  'expires_at_ms',
+  'expires_at',
+  'duration_hours',
+] as const;
+
+export const ALLOWED_LEGACY_METADATA_KEYS = [
+  'cta_label',
+  'bonus_moves',
+  'bonus_mixers',
+  'score_surge',
+  'coins',
+  'vip_days',
+  'badge',
+] as const;
+
+const ALLOWED_METADATA_KEY_SET = new Set<string>([
+  ...CANONICAL_OFFER_METADATA_KEYS,
+  ...ALLOWED_LIFECYCLE_METADATA_KEYS,
+  ...ALLOWED_LEGACY_METADATA_KEYS,
+]);
+
+const SUGGESTABLE_METADATA_KEYS = Array.from(ALLOWED_METADATA_KEY_SET);
+
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function suggestMetadataKey(unknownKey: string): string | null {
+  const target = unknownKey.toLowerCase();
+  let bestKey: string | null = null;
+  let bestDist = 4;
+  for (const candidate of SUGGESTABLE_METADATA_KEYS) {
+    const dist = levenshteinDistance(target, candidate.toLowerCase());
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestKey = candidate;
+    }
+  }
+  return bestKey;
+}
+
+function parseStrictNonNegativeInt(raw: unknown): number | null {
+  if (typeof raw === 'boolean' || raw === null || raw === '') return null;
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0 || num > 10_000_000) return null;
+  return num;
+}
+
+function parseStrictNonNegativeFloat(raw: unknown, max = 8760): number | null {
+  if (typeof raw === 'boolean' || raw === null || raw === '') return null;
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  if (!Number.isFinite(num) || num < 0 || num > max) return null;
+  return Math.round(num * 1000) / 1000;
+}
+
+function parseStrictPositiveFloat(raw: unknown, max = 8760): number | null {
+  const val = parseStrictNonNegativeFloat(raw, max);
+  if (val === null || val <= 0) return null;
+  return val;
+}
+
+export interface OfferClaimStateLike {
+  claimCount: number;
+  claimedAtMs: number;
+  cooldownUntilMs: number | null;
+  nextOfferAtMs: number | null;
+}
+
+export function validateStrictProductMetadata(
+  raw: unknown,
+  context: {
+    body?: Record<string, unknown>;
+    existingMetadata?: Record<string, unknown>;
+    requireCanonicalOnly?: boolean;
+  } = {}
+): {
+  value: Record<string, unknown>;
+  error?: string;
+} {
+  const out: Record<string, unknown> = {};
+  if (raw !== undefined && raw !== null && raw !== '') {
+    let obj: unknown = raw;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed) {
+        try {
+          obj = JSON.parse(trimmed);
+        } catch {
+          return { value: {}, error: 'Custom metadata must be valid JSON.' };
+        }
+      } else {
+        obj = null;
+      }
+    }
+    if (obj !== null) {
+      if (typeof obj !== 'object' || Array.isArray(obj)) {
+        return { value: {}, error: 'Custom metadata must be a JSON object.' };
+      }
+
+      const entries = Object.entries(obj as Record<string, unknown>);
+      if (entries.length > 60) {
+        return { value: {}, error: 'Metadata cannot contain more than 60 keys.' };
+      }
+
+      for (const [rawKey, val] of entries) {
+    const key = rawKey.trim();
+    if (!key || RESERVED_PROTO_KEYS.has(key)) continue;
+
+    if (!ALLOWED_METADATA_KEY_SET.has(key)) {
+      const hint = suggestMetadataKey(key);
+      return {
+        value: {},
+        error: hint
+          ? `Unknown metadata key "${key}". Did you mean "${hint}"? Allowed canonical keys: ${CANONICAL_OFFER_METADATA_KEYS.join(', ')}.`
+          : `Unknown metadata key "${key}". Allowed canonical keys: ${CANONICAL_OFFER_METADATA_KEYS.join(', ')}.`,
+      };
+    }
+
+    switch (key) {
+      case 'on_claim': {
+        if (typeof val !== 'string' || !(ON_CLAIM_BEHAVIORS as readonly string[]).includes(val.trim())) {
+          return {
+            value: {},
+            error: `Invalid on_claim value. Allowed: ${ON_CLAIM_BEHAVIORS.join(', ')}.`,
+          };
+        }
+        out.on_claim = val.trim();
+        break;
+      }
+      case 'on_unclaimed_expiry': {
+        if (
+          typeof val !== 'string' ||
+          !(ON_UNCLAIMED_EXPIRY_BEHAVIORS as readonly string[]).includes(val.trim())
+        ) {
+          return {
+            value: {},
+            error: `Invalid on_unclaimed_expiry value. Allowed: ${ON_UNCLAIMED_EXPIRY_BEHAVIORS.join(', ')}.`,
+          };
+        }
+        out.on_unclaimed_expiry = val.trim();
+        break;
+      }
+      case 'offer_type': {
+        if (typeof val !== 'string' || !(OFFER_TYPES as readonly string[]).includes(val.trim())) {
+          return {
+            value: {},
+            error: `Invalid offer_type value. Allowed: ${OFFER_TYPES.join(', ')}.`,
+          };
+        }
+        out.offer_type = val.trim();
+        break;
+      }
+      case 'booster_qty':
+      case 'bonus_coins':
+      case 'color_bomb':
+      case 'crystal_smash':
+      case 'bonus_moves':
+      case 'bonus_mixers':
+      case 'coins':
+      case 'vip_days': {
+        const parsed = parseStrictNonNegativeInt(val);
+        if (parsed === null) {
+          return { value: {}, error: `Metadata "${key}" must be a non-negative integer.` };
+        }
+        out[key] = parsed;
+        break;
+      }
+      case 'max_claims': {
+        const parsed = parseStrictNonNegativeInt(val);
+        if (parsed === null || parsed < 1) {
+          return { value: {}, error: 'Metadata "max_claims" must be an integer >= 1.' };
+        }
+        out.max_claims = parsed;
+        break;
+      }
+      case 'post_claim_hide': {
+        if (typeof val !== 'boolean') {
+          return { value: {}, error: 'Metadata "post_claim_hide" must be a boolean.' };
+        }
+        out.post_claim_hide = val;
+        break;
+      }
+      case 'cooldown_hours': {
+        const parsed = parseStrictNonNegativeFloat(val, 8760);
+        if (parsed === null) {
+          return { value: {}, error: 'Metadata "cooldown_hours" must be a number between 0 and 8760.' };
+        }
+        out.cooldown_hours = parsed;
+        break;
+      }
+      case 'cooldown_seconds': {
+        const parsed = parseStrictNonNegativeInt(val);
+        if (parsed === null || parsed > 8760 * 3600) {
+          return {
+            value: {},
+            error: `Metadata "cooldown_seconds" must be an integer between 0 and ${8760 * 3600}.`,
+          };
+        }
+        out.cooldown_seconds = parsed;
+        break;
+      }
+      case 'unclaimed_duration_hours':
+      case 'duration_hours': {
+        const parsed = parseStrictPositiveFloat(val, 8760);
+        if (parsed === null) {
+          return { value: {}, error: `Metadata "${key}" must be a number > 0 and <= 8760.` };
+        }
+        out[key] = parsed;
+        break;
+      }
+      case 'next_offer_delay_hours': {
+        const parsed = parseStrictNonNegativeFloat(val, 8760);
+        if (parsed === null) {
+          return {
+            value: {},
+            error: 'Metadata "next_offer_delay_hours" must be a number between 0 and 8760.',
+          };
+        }
+        out.next_offer_delay_hours = parsed;
+        break;
+      }
+      case 'rotation_delay_seconds': {
+        const parsed = parseStrictNonNegativeInt(val);
+        if (parsed === null || parsed > 8760 * 3600) {
+          return {
+            value: {},
+            error: `Metadata "rotation_delay_seconds" must be an integer between 0 and ${8760 * 3600}.`,
+          };
+        }
+        out.rotation_delay_seconds = parsed;
+        break;
+      }
+      case 'starts_at_ms':
+      case 'expires_at_ms': {
+        if (val === null) {
+          out[key] = null;
+        } else {
+          const parsed = parseOfferExpiresAtMs(val);
+          if (parsed === null) {
+            return { value: {}, error: `Metadata "${key}" must be a valid timestamp in milliseconds.` };
+          }
+          out[key] = parsed;
+        }
+        break;
+      }
+      case 'expires_at': {
+        if (val === null || val === '') {
+          out.expires_at = null;
+        } else {
+          const parsed = parseOfferExpiresAtMs(val);
+          if (parsed === null) {
+            return { value: {}, error: 'Metadata "expires_at" must be a valid ISO-8601 date string.' };
+          }
+          out.expires_at = new Date(parsed).toISOString();
+        }
+        break;
+      }
+      case 'score_surge': {
+        if (typeof val === 'boolean') {
+          out.score_surge = val;
+        } else {
+          const parsed = parseStrictNonNegativeFloat(val, 1000);
+          if (parsed === null) {
+            return { value: {}, error: 'Metadata "score_surge" must be a boolean or non-negative number.' };
+          }
+          out.score_surge = parsed;
+        }
+        break;
+      }
+      case 'cta_label':
+      case 'badge': {
+        if (typeof val !== 'string') {
+          return { value: {}, error: `Metadata "${key}" must be a string.` };
+        }
+        out[key] = val.trim().slice(0, 60);
+        break;
+      }
+    }
+      }
+    }
+  }
+
+  // Merge top-level lifecycle hints for conflict detection
+  const body = context.body ?? {};
+  const mergedCheck: Record<string, unknown> = { ...(context.existingMetadata ?? {}), ...out };
+
+  if (body.cooldown_seconds !== undefined && body.cooldown_seconds !== null && body.cooldown_seconds !== '') {
+    const parsed = parseStrictNonNegativeInt(body.cooldown_seconds);
+    if (parsed === null) {
+      return { value: {}, error: 'cooldown_seconds must be a non-negative integer.' };
+    }
+    mergedCheck.cooldown_seconds = parsed;
+  }
+  if (body.unclaimed_duration_hours !== undefined && body.unclaimed_duration_hours !== null && body.unclaimed_duration_hours !== '') {
+    const parsed = parseStrictPositiveFloat(body.unclaimed_duration_hours, 8760);
+    if (parsed === null) {
+      return { value: {}, error: 'unclaimed_duration_hours must be > 0 and <= 8760.' };
+    }
+    mergedCheck.unclaimed_duration_hours = parsed;
+  }
+  if (body.duration_hours !== undefined && body.duration_hours !== null && body.duration_hours !== '') {
+    const parsed = parseStrictPositiveFloat(body.duration_hours, 8760);
+    if (parsed === null) {
+      return { value: {}, error: 'duration_hours must be > 0 and <= 8760.' };
+    }
+    mergedCheck.duration_hours = parsed;
+  }
+  if (body.rotation_delay_seconds !== undefined && body.rotation_delay_seconds !== null && body.rotation_delay_seconds !== '') {
+    const parsed = parseStrictNonNegativeInt(body.rotation_delay_seconds);
+    if (parsed === null) {
+      return { value: {}, error: 'rotation_delay_seconds must be a non-negative integer.' };
+    }
+    mergedCheck.rotation_delay_seconds = parsed;
+  }
+  if (body.max_claims !== undefined && body.max_claims !== null && body.max_claims !== '') {
+    const parsed = parseStrictNonNegativeInt(body.max_claims);
+    if (parsed === null || parsed < 1) {
+      return { value: {}, error: 'max_claims must be an integer >= 1.' };
+    }
+    mergedCheck.max_claims = parsed;
+  }
+  if (body.post_claim_hide !== undefined) {
+    if (typeof body.post_claim_hide !== 'boolean') {
+      return { value: {}, error: 'post_claim_hide must be a boolean.' };
+    }
+    mergedCheck.post_claim_hide = body.post_claim_hide;
+  }
+  if (body.offer_type !== undefined && body.offer_type !== '') {
+    if (typeof body.offer_type !== 'string' || !(OFFER_TYPES as readonly string[]).includes(body.offer_type.trim())) {
+      return { value: {}, error: `Invalid offer_type. Allowed: ${OFFER_TYPES.join(', ')}.` };
+    }
+    mergedCheck.offer_type = body.offer_type.trim();
+  }
+  if (body.starts_at_ms !== undefined && body.starts_at_ms !== null && body.starts_at_ms !== '') {
+    const parsed = parseOfferExpiresAtMs(body.starts_at_ms);
+    if (parsed === null) {
+      return { value: {}, error: 'starts_at_ms must be a valid timestamp in milliseconds.' };
+    }
+    mergedCheck.starts_at_ms = parsed;
+  }
+  if (body.expires_at_ms !== undefined && body.expires_at_ms !== null && body.expires_at_ms !== '') {
+    const parsed = parseOfferExpiresAtMs(body.expires_at_ms);
+    if (parsed === null) {
+      return { value: {}, error: 'expires_at_ms must be a valid timestamp in milliseconds.' };
+    }
+    mergedCheck.expires_at_ms = parsed;
+  }
+  if (body.expires_at !== undefined && body.expires_at !== null && body.expires_at !== '') {
+    const parsed = parseOfferExpiresAtMs(body.expires_at);
+    if (parsed === null) {
+      return { value: {}, error: 'expires_at must be a valid ISO-8601 date string.' };
+    }
+    mergedCheck.expires_at = new Date(parsed).toISOString();
+    if (body.expires_at_ms === undefined) mergedCheck.expires_at_ms = parsed;
+  }
+
+  // Conflict check 1: cooldown_hours vs cooldown_seconds (only when both explicitly set in current request/metadata)
+  const hasCooldownHoursInInput =
+    out.cooldown_hours !== undefined ||
+    (body.cooldown_hours !== undefined && body.cooldown_hours !== null && body.cooldown_hours !== '');
+  const hasCooldownSecondsInInput =
+    out.cooldown_seconds !== undefined ||
+    (body.cooldown_seconds !== undefined && body.cooldown_seconds !== null && body.cooldown_seconds !== '');
+  if (hasCooldownHoursInInput && hasCooldownSecondsInInput) {
+    const ch = Number(out.cooldown_hours ?? body.cooldown_hours);
+    const cs = Number(out.cooldown_seconds ?? body.cooldown_seconds);
+    if (Math.abs(Math.round(ch * 3600) - Math.round(cs)) > 60) {
+      return {
+        value: {},
+        error: `Conflicting cooldown values: cooldown_hours (${ch}h = ${Math.round(ch * 3600)}s) does not match cooldown_seconds (${cs}s).`,
+      };
+    }
+  }
+
+  // Conflict check 2: unclaimed_duration_hours vs duration_hours
+  const hasUnclaimedDurInInput =
+    out.unclaimed_duration_hours !== undefined ||
+    (body.unclaimed_duration_hours !== undefined &&
+      body.unclaimed_duration_hours !== null &&
+      body.unclaimed_duration_hours !== '');
+  const hasDurHoursInInput =
+    out.duration_hours !== undefined ||
+    (body.duration_hours !== undefined && body.duration_hours !== null && body.duration_hours !== '');
+  if (hasUnclaimedDurInInput && hasDurHoursInInput) {
+    const udh = Number(out.unclaimed_duration_hours ?? body.unclaimed_duration_hours);
+    const dh = Number(out.duration_hours ?? body.duration_hours);
+    if (Math.abs(udh - dh) > 0.01) {
+      return {
+        value: {},
+        error: `Conflicting expiry duration: unclaimed_duration_hours (${udh}h) does not match duration_hours (${dh}h).`,
+      };
+    }
+  }
+
+  // Conflict check 3: next_offer_delay_hours vs rotation_delay_seconds
+  const hasDelayHoursInInput =
+    out.next_offer_delay_hours !== undefined ||
+    (body.next_offer_delay_hours !== undefined &&
+      body.next_offer_delay_hours !== null &&
+      body.next_offer_delay_hours !== '');
+  const hasRotSecsInInput =
+    out.rotation_delay_seconds !== undefined ||
+    (body.rotation_delay_seconds !== undefined &&
+      body.rotation_delay_seconds !== null &&
+      body.rotation_delay_seconds !== '');
+  if (hasDelayHoursInInput && hasRotSecsInInput) {
+    const nh = Number(out.next_offer_delay_hours ?? body.next_offer_delay_hours);
+    const rs = Number(out.rotation_delay_seconds ?? body.rotation_delay_seconds);
+    if (Math.abs(Math.round(nh * 3600) - Math.round(rs)) > 60) {
+      return {
+        value: {},
+        error: `Conflicting rotation delay: next_offer_delay_hours (${nh}h = ${Math.round(nh * 3600)}s) does not match rotation_delay_seconds (${rs}s).`,
+      };
+    }
+  }
+
+  // Conflict check 4: starts_at_ms must be strictly before expires_at_ms (skip when resetting timer or force-expiring without touching starts_at_ms)
+  const resetTimerRequested = Boolean(
+    body.reset_offer_timer ?? body.resetOfferTimer ?? body.start_offer_now ?? body.startOfferNow
+  );
+  const hasStartsInInput =
+    out.starts_at_ms !== undefined ||
+    (body.starts_at_ms !== undefined && body.starts_at_ms !== null && body.starts_at_ms !== '');
+  const hasExpiresInInput =
+    out.expires_at_ms !== undefined ||
+    out.expires_at !== undefined ||
+    (body.expires_at_ms !== undefined && body.expires_at_ms !== null && body.expires_at_ms !== '') ||
+    (body.expires_at !== undefined && body.expires_at !== null && body.expires_at !== '');
+  const startsMs =
+    typeof mergedCheck.starts_at_ms === 'number'
+      ? mergedCheck.starts_at_ms
+      : parseOfferExpiresAtMs(mergedCheck.starts_at_ms);
+  const expiresMs =
+    typeof mergedCheck.expires_at_ms === 'number'
+      ? mergedCheck.expires_at_ms
+      : parseOfferExpiresAtMs(mergedCheck.expires_at_ms ?? mergedCheck.expires_at);
+  if (
+    !resetTimerRequested &&
+    startsMs !== null &&
+    expiresMs !== null &&
+    startsMs >= expiresMs &&
+    (hasStartsInInput || !hasExpiresInInput || !context.existingMetadata)
+  ) {
+    return {
+      value: {},
+      error: `Conflicting schedule: starts_at_ms (${startsMs}) must be earlier than expires_at_ms (${expiresMs}).`,
+    };
+  }
+
+  // Conflict check 5: on_claim vs post_claim_hide
+  if (mergedCheck.on_claim === 'hide_permanently' && mergedCheck.post_claim_hide === false) {
+    return {
+      value: {},
+      error: 'Conflicting claim rule: on_claim="hide_permanently" cannot be combined with post_claim_hide=false.',
+    };
+  }
+  if (mergedCheck.on_claim === 'keep_visible_claimed' && mergedCheck.post_claim_hide === true) {
+    return {
+      value: {},
+      error: 'Conflicting claim rule: on_claim="keep_visible_claimed" cannot be combined with post_claim_hide=true.',
+    };
+  }
+
+  // Conflict check 6: on_claim="hide_permanently" cannot have positive cooldown unless changed
+  if (
+    mergedCheck.on_claim === 'hide_permanently' &&
+    ((typeof mergedCheck.cooldown_hours === 'number' && mergedCheck.cooldown_hours > 0) ||
+      (typeof mergedCheck.cooldown_seconds === 'number' && mergedCheck.cooldown_seconds > 0))
+  ) {
+    return {
+      value: {},
+      error: 'Conflicting claim rule: on_claim="hide_permanently" cannot have a positive cooldown.',
+    };
+  }
+
+  return { value: out };
+}
+
 export function sanitizeProductMetadata(raw: unknown): {
   value: Record<string, unknown>;
   error?: string;
 } {
-  if (raw === undefined || raw === null || raw === '') return { value: {} };
-  let obj: unknown = raw;
-  if (typeof raw === 'string') {
-    try {
-      obj = JSON.parse(raw);
-    } catch {
-      return { value: {}, error: 'Custom metadata must be valid JSON.' };
-    }
-  }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-    return { value: {}, error: 'Custom metadata must be a JSON object.' };
-  }
-
-  const out: Record<string, unknown> = {};
-  for (const [rawKey, val] of Object.entries(obj as Record<string, unknown>).slice(0, 60)) {
-    const key = rawKey.trim().slice(0, 80);
-    if (!key || RESERVED_PROTO_KEYS.has(key)) continue;
-    if (val === null || typeof val === 'boolean' || (typeof val === 'number' && Number.isFinite(val))) {
-      out[key] = val;
-    } else if (typeof val === 'string') {
-      out[key] = val.slice(0, 2000);
-    } else if (Array.isArray(val) || typeof val === 'object') {
-      out[key] = val;
-    }
-  }
-  return { value: out };
+  return validateStrictProductMetadata(raw);
 }
 
 export function isProductVisibleToSdk(status: string, deletedAt: Date | number | null | undefined): boolean {
-  return status === 'published' && (deletedAt === null || deletedAt === undefined);
+  const normalized = normalizeProductStatus(status);
+  return normalized === 'published' && (deletedAt === null || deletedAt === undefined);
 }
 
 export function buildSdkMediaPath(fileId: number, originalName: string): string {
@@ -375,6 +888,7 @@ export function resolveOfferMetadataPatch(params: {
   baseMetadata: Record<string, unknown>;
   existingMetadata?: Record<string, unknown>;
   nextStatus: ProductStatus;
+  itemType?: ProductItemType;
   nowMs?: number;
 }): Record<string, unknown> {
   const { body, baseMetadata, existingMetadata = {}, nextStatus, nowMs = Date.now() } = params;
@@ -405,21 +919,103 @@ export function resolveOfferMetadataPatch(params: {
     out.bonus_mixers = parseBonusMixers(rawBonusMixers);
   }
 
+  // Canonical lifecycle fields
+  if (body.offer_type !== undefined && typeof body.offer_type === 'string' && body.offer_type.trim()) {
+    out.offer_type = body.offer_type.trim();
+  }
+  if (body.max_claims !== undefined && body.max_claims !== null && body.max_claims !== '') {
+    const mc = parseStrictNonNegativeInt(body.max_claims);
+    if (mc !== null && mc >= 1) out.max_claims = mc;
+  }
+  if (typeof body.post_claim_hide === 'boolean') {
+    out.post_claim_hide = body.post_claim_hide;
+  }
+
+  // Sync cooldown_seconds <-> cooldown_hours
+  if (body.cooldown_seconds !== undefined && body.cooldown_seconds !== null && body.cooldown_seconds !== '') {
+    const cs = parseStrictNonNegativeInt(body.cooldown_seconds);
+    if (cs !== null) {
+      out.cooldown_seconds = cs;
+      out.cooldown_hours = Math.round((cs / 3600) * 1000) / 1000;
+    }
+  } else if (body.cooldown_hours !== undefined && body.cooldown_hours !== null && body.cooldown_hours !== '') {
+    const ch = parseStrictNonNegativeFloat(body.cooldown_hours, 8760);
+    if (ch !== null) {
+      out.cooldown_hours = ch;
+      out.cooldown_seconds = Math.round(ch * 3600);
+    }
+  } else if (out.cooldown_hours !== undefined && out.cooldown_seconds === undefined) {
+    const ch = Number(out.cooldown_hours);
+    if (Number.isFinite(ch) && ch >= 0) out.cooldown_seconds = Math.round(ch * 3600);
+  } else if (out.cooldown_seconds !== undefined && out.cooldown_hours === undefined) {
+    const cs = Number(out.cooldown_seconds);
+    if (Number.isFinite(cs) && cs >= 0) out.cooldown_hours = Math.round((cs / 3600) * 1000) / 1000;
+  }
+
+  // Sync rotation_delay_seconds <-> next_offer_delay_hours
+  if (
+    body.rotation_delay_seconds !== undefined &&
+    body.rotation_delay_seconds !== null &&
+    body.rotation_delay_seconds !== ''
+  ) {
+    const rs = parseStrictNonNegativeInt(body.rotation_delay_seconds);
+    if (rs !== null) {
+      out.rotation_delay_seconds = rs;
+      out.next_offer_delay_hours = Math.round((rs / 3600) * 1000) / 1000;
+    }
+  } else if (
+    body.next_offer_delay_hours !== undefined &&
+    body.next_offer_delay_hours !== null &&
+    body.next_offer_delay_hours !== ''
+  ) {
+    const nh = parseStrictNonNegativeFloat(body.next_offer_delay_hours, 8760);
+    if (nh !== null) {
+      out.next_offer_delay_hours = nh;
+      out.rotation_delay_seconds = Math.round(nh * 3600);
+    }
+  } else if (out.next_offer_delay_hours !== undefined && out.rotation_delay_seconds === undefined) {
+    const nh = Number(out.next_offer_delay_hours);
+    if (Number.isFinite(nh) && nh >= 0) out.rotation_delay_seconds = Math.round(nh * 3600);
+  } else if (out.rotation_delay_seconds !== undefined && out.next_offer_delay_hours === undefined) {
+    const rs = Number(out.rotation_delay_seconds);
+    if (Number.isFinite(rs) && rs >= 0) out.next_offer_delay_hours = Math.round((rs / 3600) * 1000) / 1000;
+  }
+
+  // Sync starts_at_ms
+  if (body.starts_at_ms !== undefined) {
+    if (body.starts_at_ms === null || body.starts_at_ms === '') {
+      delete out.starts_at_ms;
+    } else {
+      const sMs = parseOfferExpiresAtMs(body.starts_at_ms);
+      if (sMs !== null) out.starts_at_ms = sMs;
+    }
+  }
+
   const prevDuration = parseOfferDurationHours(
-    existingMetadata.duration_hours ?? existingMetadata.durationHours
+    existingMetadata.unclaimed_duration_hours ??
+      existingMetadata.duration_hours ??
+      existingMetadata.durationHours
   );
-  const rawDuration = body.duration_hours ?? body.durationHours;
+  const rawDuration =
+    body.unclaimed_duration_hours ?? body.duration_hours ?? body.durationHours;
   const nextDuration =
     rawDuration !== undefined
       ? parseOfferDurationHours(rawDuration)
-      : parseOfferDurationHours(out.duration_hours ?? out.durationHours);
+      : parseOfferDurationHours(
+          out.unclaimed_duration_hours ?? out.duration_hours ?? out.durationHours
+        );
 
   if (rawDuration !== undefined) {
     if (nextDuration !== null) {
       out.duration_hours = nextDuration;
+      out.unclaimed_duration_hours = nextDuration;
     } else {
       delete out.duration_hours;
+      delete out.unclaimed_duration_hours;
     }
+  } else if (nextDuration !== null) {
+    out.duration_hours = nextDuration;
+    out.unclaimed_duration_hours = nextDuration;
   }
 
   const resetTimer = Boolean(
@@ -436,6 +1032,7 @@ export function resolveOfferMetadataPatch(params: {
     if (rawExp === null || rawExp === '') {
       if (resetTimer && nextDuration !== null) {
         const expMs = nowMs + Math.round(nextDuration * 3_600_000);
+        out.starts_at_ms = nowMs;
         out.expires_at_ms = expMs;
         out.expires_at = new Date(expMs).toISOString();
       } else {
@@ -451,6 +1048,7 @@ export function resolveOfferMetadataPatch(params: {
     }
   } else if (resetTimer && nextDuration !== null) {
     const expMs = nowMs + Math.round(nextDuration * 3_600_000);
+    out.starts_at_ms = nowMs;
     out.expires_at_ms = expMs;
     out.expires_at = new Date(expMs).toISOString();
   } else if (nextDuration !== null && nextStatus === 'published') {
@@ -460,6 +1058,7 @@ export function resolveOfferMetadataPatch(params: {
     const durationChanged = rawDuration !== undefined && nextDuration !== prevDuration;
     if (existingExpMs === null || durationChanged) {
       const expMs = nowMs + Math.round(nextDuration * 3_600_000);
+      if (out.starts_at_ms === undefined) out.starts_at_ms = nowMs;
       out.expires_at_ms = expMs;
       out.expires_at = new Date(expMs).toISOString();
     }
@@ -472,7 +1071,8 @@ export function formatProductForSdk(
   row: ProductRowLike,
   origin: string,
   fallbackPackageName = '',
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  userClaim: OfferClaimStateLike | null = null
 ) {
   const effectiveCents =
     row.offerPriceCents !== null && row.offerPriceCents < row.priceCents
@@ -501,15 +1101,93 @@ export function formatProductForSdk(
   const bonusMixers = parseBonusMixers(
     meta.bonus_mixers ?? meta.bonusMixers ?? meta.candy_mixer ?? meta.candyMixer
   );
-  const durationHours = parseOfferDurationHours(meta.duration_hours ?? meta.durationHours);
+
+  const isOfferLike =
+    row.itemType === 'offer' ||
+    discountPercent > 0 ||
+    meta.duration_hours !== undefined ||
+    meta.unclaimed_duration_hours !== undefined;
+
+  const durationHours = parseOfferDurationHours(
+    meta.unclaimed_duration_hours ?? meta.duration_hours ?? meta.durationHours
+  );
+  const unclaimedDurationHours = durationHours ?? (isOfferLike ? 24 : null);
+
+  const rawOfferType = typeof meta.offer_type === 'string' ? meta.offer_type : '';
+  const offerType: OfferType = (OFFER_TYPES as readonly string[]).includes(rawOfferType)
+    ? (rawOfferType as OfferType)
+    : isOfferLike
+      ? 'timed_offer'
+      : 'standard';
+
+  const maxClaims =
+    typeof meta.max_claims === 'number' && Number.isInteger(meta.max_claims) && meta.max_claims >= 1
+      ? meta.max_claims
+      : 1;
+
+  const postClaimHide =
+    typeof meta.post_claim_hide === 'boolean'
+      ? meta.post_claim_hide
+      : meta.on_claim === 'keep_visible_claimed'
+        ? false
+        : true;
+
+  const cooldownSeconds =
+    typeof meta.cooldown_seconds === 'number' && Number.isFinite(meta.cooldown_seconds) && meta.cooldown_seconds >= 0
+      ? Math.round(meta.cooldown_seconds)
+      : typeof meta.cooldown_hours === 'number' && Number.isFinite(meta.cooldown_hours) && meta.cooldown_hours >= 0
+        ? Math.round(meta.cooldown_hours * 3600)
+        : 0;
+
+  const rotationDelaySeconds =
+    typeof meta.rotation_delay_seconds === 'number' &&
+    Number.isFinite(meta.rotation_delay_seconds) &&
+    meta.rotation_delay_seconds >= 0
+      ? Math.round(meta.rotation_delay_seconds)
+      : typeof meta.next_offer_delay_hours === 'number' &&
+          Number.isFinite(meta.next_offer_delay_hours) &&
+          meta.next_offer_delay_hours >= 0
+        ? Math.round(meta.next_offer_delay_hours * 3600)
+        : 0;
+
+  const startsAtMs = parseOfferExpiresAtMs(meta.starts_at_ms);
   const expiresAtMs = parseOfferExpiresAtMs(
     meta.expires_at_ms ?? meta.expiresAtMs ?? meta.expires_at ?? meta.expiresAt
   );
   const expiresAtIso = expiresAtMs !== null ? new Date(expiresAtMs).toISOString() : null;
-  const isActive =
-    row.status === 'published' &&
-    (row.deletedAt === null || row.deletedAt === undefined) &&
+
+  // Per-user claim state evaluation
+  const claimCount = userClaim?.claimCount ?? 0;
+  const claimedAtMs = userClaim?.claimedAtMs ?? null;
+  const cooldownActive =
+    userClaim !== null &&
+    userClaim.cooldownUntilMs !== null &&
+    userClaim.cooldownUntilMs > nowMs;
+  const maxClaimsReached = userClaim !== null && claimCount >= maxClaims;
+  const permanentlyExhausted =
+    maxClaimsReached &&
+    (meta.on_claim === 'hide_permanently' ||
+      (cooldownSeconds === 0 && userClaim.cooldownUntilMs === null));
+  const alreadyClaimed = Boolean(cooldownActive || permanentlyExhausted);
+
+  const nextOfferAtMs: number | null =
+    alreadyClaimed && userClaim?.nextOfferAtMs !== null && userClaim?.nextOfferAtMs !== undefined
+      ? userClaim.nextOfferAtMs
+      : expiresAtMs !== null && expiresAtMs <= nowMs && rotationDelaySeconds > 0
+        ? expiresAtMs + rotationDelaySeconds * 1000
+        : null;
+
+  const hiddenForUser = Boolean(alreadyClaimed && postClaimHide);
+  const withinWindow =
+    (startsAtMs === null || startsAtMs <= nowMs) &&
     (expiresAtMs === null || expiresAtMs > nowMs);
+
+  const normalizedStatus = normalizeProductStatus(row.status);
+  const isActive =
+    normalizedStatus === 'published' &&
+    (row.deletedAt === null || row.deletedAt === undefined) &&
+    withinWindow &&
+    !alreadyClaimed;
 
   const bonusScoreSurgesNumeric =
     typeof scoreSurge === 'boolean' ? (scoreSurge ? 1 : 0) : scoreSurge;
@@ -521,6 +1199,19 @@ export function formatProductForSdk(
     app_id: row.appId,
     package_name: row.packageName || fallbackPackageName,
     item_type: row.itemType,
+    offer_type: offerType,
+    max_claims: maxClaims,
+    post_claim_hide: postClaimHide,
+    cooldown_seconds: cooldownSeconds,
+    unclaimed_duration_hours: unclaimedDurationHours,
+    rotation_delay_seconds: rotationDelaySeconds,
+    starts_at_ms: startsAtMs,
+    expires_at_ms: expiresAtMs,
+    claimed_at_ms: claimedAtMs,
+    next_offer_at_ms: nextOfferAtMs,
+    claim_count: claimCount,
+    already_claimed: alreadyClaimed,
+    hidden_for_user: hiddenForUser,
     title: row.name,
     name: row.name,
     description: row.description,
@@ -533,7 +1224,6 @@ export function formatProductForSdk(
     bonus_mixers: bonusMixers,
     duration_hours: durationHours,
     expires_at: expiresAtIso,
-    expires_at_ms: expiresAtMs,
     active: isActive,
     is_active: isActive,
     category: row.category,
@@ -549,7 +1239,7 @@ export function formatProductForSdk(
     currency: row.currency,
     stock: row.stock,
     in_stock: row.stock === null || row.stock > 0,
-    status: row.status,
+    status: normalizedStatus,
     is_featured: Boolean(row.isFeatured),
     sort_order: row.sortOrder,
     image_url: resolvedImageUrl,
@@ -567,9 +1257,10 @@ export function formatProductForAdmin(
   row: ProductRowLike,
   origin: string,
   fallbackPackageName = '',
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  userClaim: OfferClaimStateLike | null = null
 ) {
-  const sdkShape = formatProductForSdk(row, origin, fallbackPackageName, nowMs);
+  const sdkShape = formatProductForSdk(row, origin, fallbackPackageName, nowMs, userClaim);
   return {
     ...sdkShape,
     appId: row.appId,
@@ -609,3 +1300,4 @@ export function formatProductForAdmin(
     updatedAt: sdkShape.updated_at,
   };
 }
+
