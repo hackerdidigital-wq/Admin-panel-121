@@ -51,7 +51,7 @@ async function apiCall(
   return handleApiRequest(req, env);
 }
 
-test('D1 SQLite migrations initialize all 41 relational tables, foreign keys, and indexes', async () => {
+test('D1 SQLite migrations initialize all 49 relational tables, foreign keys, and indexes', async () => {
   const { d1, raw } = createLocalD1Database(':memory:');
   try {
     const tables = await d1
@@ -59,9 +59,11 @@ test('D1 SQLite migrations initialize all 41 relational tables, foreign keys, an
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
       )
       .all<{ name: string }>();
-    assert.equal(tables.results.length, 41);
+    assert.equal(tables.results.length, 49);
     assert.ok(tables.results.some((t) => t.name === 'app_products'));
     assert.ok(tables.results.some((t) => t.name === 'app_offer_claims'));
+    assert.ok(tables.results.some((t) => t.name === 'app_source_snapshots'));
+    assert.ok(tables.results.some((t) => t.name === 'app_ai_actions'));
 
     const indexes = await d1
       .prepare(

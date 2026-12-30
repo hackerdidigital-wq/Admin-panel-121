@@ -17,3 +17,10 @@ binding = "DB"
 database_name = "aegis-enterprise-db"
 database_id = "729e2d77-0091-419f-875e-c862aca1ad8e"
 migrations_dir = "migrations"
+
+# Optional Cloudflare R2 bucket for large source ZIP archives & extracted snapshots.
+# 1. Create bucket: npx wrangler r2 bucket create aegis-source-archives
+# 2. Uncomment below to offload raw ZIPs and extracted text blobs from D1:
+# [[r2_buckets]]
+# binding = "SOURCE_BUCKET"
+# bucket_name = "aegis-source-archives"

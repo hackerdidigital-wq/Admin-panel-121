@@ -97,6 +97,10 @@ export const SYSTEM_PERMISSIONS: PermissionDefinition[] = [
 
   // AI Operations Assistant
   { key: 'ai.analyze', module: 'ai', page: 'security_dashboard', action: 'manage', description: 'Run Gemini high-thinking operational and security analysis' },
+  { key: 'source.upload', module: 'apps', page: 'source_analyzer', action: 'write', description: 'Upload and extract app source code ZIP archives into isolated workspaces' },
+  { key: 'source.analyze', module: 'apps', page: 'source_analyzer', action: 'manage', description: 'Trigger deterministic and Gemini AI source code analysis and version diffs' },
+  { key: 'controls.approve', module: 'apps', page: 'source_analyzer', action: 'manage', description: 'Approve, deploy, and roll back AI-generated Admin Panel controls and snapshots' },
+  { key: 'ai.assistant', module: 'ai', page: 'app_assistant', action: 'manage', description: 'Use the per-app AI Assistant to inspect features and propose configuration changes' },
 ];
 
 const ALL_KEYS = SYSTEM_PERMISSIONS.map((p) => p.key);

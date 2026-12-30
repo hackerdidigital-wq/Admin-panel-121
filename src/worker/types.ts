@@ -33,9 +33,22 @@ export interface WorkerExecutionContext {
   passThroughOnException?(): void;
 }
 
+export interface R2ObjectBodyLike {
+  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): Promise<string>;
+  size: number;
+}
+
+export interface R2BucketLike {
+  put(key: string, value: ArrayBuffer | Uint8Array | string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  get(key: string): Promise<R2ObjectBodyLike | null>;
+  delete(keys: string | string[]): Promise<void>;
+}
+
 export interface WorkerEnv {
   DB: D1Database;
   ASSETS?: AssetsFetcher;
+  SOURCE_BUCKET?: R2BucketLike;
   GITHUB_TOKEN?: string;
   GITHUB_DEFAULT_REPO?: string;
   GEMINI_API_KEY?: string;

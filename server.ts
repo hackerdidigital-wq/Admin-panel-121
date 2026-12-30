@@ -29,7 +29,7 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   // Forward all /api/* requests through the exact Cloudflare Worker Web Request handler
-  app.use('/api', express.raw({ type: '*/*', limit: '4mb' }), async (req, res) => {
+  app.use('/api', express.raw({ type: '*/*', limit: '12mb' }), async (req, res) => {
     try {
       const host = req.headers.host || `localhost:${PORT}`;
       const forwardedProto = req.headers['x-forwarded-proto'];

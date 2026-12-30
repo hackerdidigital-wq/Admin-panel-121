@@ -23,6 +23,7 @@ import {
   withAppBrandingSettings,
 } from '../../lib/appBranding.ts';
 import { extractDailyRewardsConfig } from '../../lib/dailyRewards.ts';
+import { extractEconomyConfig, sanitizeEconomyPatch } from '../../lib/economyConfig.ts';
 import {
   extractPublicPushConfig,
   extractRegisteredPushTokens,
@@ -277,6 +278,62 @@ export function buildRemoteConfigPayload(params: {
       publisher_id: publisherId,
       ...adControls,
     },
+    adConfig: {
+      adsEnabled: adControls.ads_enabled,
+      bannerAdsEnabled: adControls.banner_ads_enabled,
+      interstitialAdsEnabled: adControls.interstitial_ads_enabled,
+      rewardedAdsEnabled: adControls.rewarded_ads_enabled,
+      network: 'admob',
+      useTestAds: Boolean(adControls.use_test_ads),
+      admobAppId: adControls.admob_app_id,
+      bannerAdUnitId: adControls.banner_ad_unit_id,
+      interstitialAdUnitId: adControls.interstitial_ad_unit_id,
+      rewardedAdUnitId: adControls.rewarded_ad_unit_id,
+      interstitialInterval: adControls.interstitial_interval,
+      periodicAdIntervalSeconds: adControls.periodic_ad_interval_seconds,
+      adOnThreeStarsEnabled: adControls.ad_on_three_stars_enabled,
+      adOnLevelUnlockEnabled: adControls.ad_on_level_unlock_enabled,
+      showBannerOnHome: adControls.show_banner_on_home,
+      showBannerOnMap: adControls.show_banner_on_map,
+      showBannerOnGame: adControls.show_banner_on_game,
+    },
+    applicationMgmt: {
+      appInfo: {
+        appName: app.name,
+        packageName: canonicalPkg,
+        supportEmail: links.support_email,
+        privacyPolicyUrl: links.privacy_policy_url,
+      },
+      versionPolicy: {
+        latestVersionCode,
+        latestVersionName: useReleaseGate ? latestRelease!.version : app.currentVersion,
+        minSupportedVersionCode,
+        minSupportedVersionName: useReleaseGate
+          ? latestRelease!.minSupportedVersion
+          : app.minSupportedVersion,
+        forceUpdate: safeForceUpdate,
+        updateTitle: vgExtra.updateTitle,
+        updateMessage: vgExtra.updateMessage,
+        storeUrl: resolvedStoreUrl,
+      },
+      featureFlags: {
+        hintsEnabled: Boolean(booleanFeatureFlags.hints_enabled ?? true),
+        shuffleEnabled: Boolean(booleanFeatureFlags.shuffle_enabled ?? true),
+        dailyBonusEnabled: Boolean(adControls.daily_bonus_enabled ?? booleanFeatureFlags.daily_bonus_enabled ?? true),
+        liveBannersEnabled: Boolean(booleanFeatureFlags.live_banners_enabled ?? true),
+        onlinePromptEnabled: Boolean(booleanFeatureFlags.online_prompt_enabled ?? true),
+        streakMultiplierEnabled: Boolean(booleanFeatureFlags.streak_multiplier_enabled ?? true),
+        earlyFinishAllowed: Boolean(booleanFeatureFlags.early_finish_allowed ?? true),
+        shareRewardEnabled: Boolean(booleanFeatureFlags.share_reward_enabled ?? true),
+      },
+      maintenance: {
+        isMaintenance: maintenance,
+        title: maintDetails.title,
+        message: maintenanceMessage,
+        retryAfterSeconds: maintDetails.retry_after_seconds,
+      },
+    },
+    economy: extractEconomyConfig(app.settingsJson),
     links,
     share,
     privacy_policy: privacyPolicy,
@@ -1943,6 +2000,13 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       });
     }
     currentSettings = withAdControlsSettings(currentSettings, nextAdControls);
+    if (body.economy && typeof body.economy === 'object' && !Array.isArray(body.economy)) {
+      const currentEconomy = extractEconomyConfig(currentSettings);
+      currentSettings.economyConfig = sanitizeEconomyPatch(
+        body.economy as Record<string, unknown>,
+        currentEconomy
+      );
+    }
 
     const nextAppStatus =
       app.status === 'disconnected'

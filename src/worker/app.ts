@@ -24,6 +24,7 @@ import { registerOpsAndSecurityRoutes } from './routes/opsAndSecurity.ts';
 import { registerPackageSyncRoutes } from './routes/packageSync.ts';
 import { registerProductsAndSyncRoutes } from './routes/productsAndSync.ts';
 import { registerPushNotificationRoutes } from './routes/pushNotifications.ts';
+import { registerSourceAnalyzerRoutes } from './routes/sourceAnalyzer.ts';
 import { registerUsersAndRolesRoutes } from './routes/usersAndRoles.ts';
 import type { WorkerContext, WorkerEnv, WorkerExecutionContext } from './types.ts';
 
@@ -40,6 +41,7 @@ function createRouter(): WorkerRouter {
   registerProductsAndSyncRoutes(router);
   registerPushNotificationRoutes(router);
   registerAppMasterControlRoutes(router);
+  registerSourceAnalyzerRoutes(router);
   registerUsersAndRolesRoutes(router);
   registerContentAndCommsRoutes(router);
   registerCommerceAndAppRoutes(router);

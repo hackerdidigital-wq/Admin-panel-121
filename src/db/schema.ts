@@ -605,6 +605,289 @@ export const appOfferClaims = sqliteTable(
   ]
 );
 
+// 2d. AI-Powered Source Code Analyzer & Dynamic Control Generator
+export const appSourceSnapshots = sqliteTable(
+  'app_source_snapshots',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    snapshotUid: text('snapshot_uid').notNull().unique(),
+    appId: integer('app_id').references(() => connectedApps.id, { onDelete: 'cascade' }),
+    draftName: text('draft_name').default('').notNull(),
+    draftPackageName: text('draft_package_name').default('').notNull(),
+    draftDescription: text('draft_description').default('').notNull(),
+    versionLabel: text('version_label').default('src-1').notNull(),
+    originalFilename: text('original_filename').default('').notNull(),
+    archiveSha256: text('archive_sha256').default('').notNull(),
+    compressedBytes: integer('compressed_bytes').default(0).notNull(),
+    uncompressedBytes: integer('uncompressed_bytes').default(0).notNull(),
+    detectedRoot: text('detected_root').default('').notNull(),
+    detectedPlatform: text('detected_platform').default('android').notNull(),
+    detectedPackageName: text('detected_package_name').default('').notNull(),
+    detectedVersionName: text('detected_version_name').default('').notNull(),
+    detectedVersionCode: integer('detected_version_code'),
+    totalEntries: integer('total_entries').default(0).notNull(),
+    extractedFilesCount: integer('extracted_files_count').default(0).notNull(),
+    ignoredEntriesCount: integer('ignored_entries_count').default(0).notNull(),
+    blockedEntriesCount: integer('blocked_entries_count').default(0).notNull(),
+    storageBackend: text('storage_backend').default('d1_text').notNull(),
+    status: text('status').default('uploading').notNull(),
+    isActive: integer('is_active', { mode: 'boolean' }).default(false).notNull(),
+    uploadChunksReceived: integer('upload_chunks_received').default(0).notNull(),
+    uploadTotalChunks: integer('upload_total_chunks').default(0).notNull(),
+    summaryJson: text('summary_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    errorMessage: text('error_message').default('').notNull(),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    index('app_source_snapshots_app_idx').on(table.appId, table.createdAt),
+    index('app_source_snapshots_status_idx').on(table.status),
+  ]
+);
+
+export const appSourceFiles = sqliteTable(
+  'app_source_files',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    snapshotId: integer('snapshot_id')
+      .references(() => appSourceSnapshots.id, { onDelete: 'cascade' })
+      .notNull(),
+    appId: integer('app_id').references(() => connectedApps.id, { onDelete: 'cascade' }),
+    relativePath: text('relative_path').notNull(),
+    category: text('category').default('source_text').notNull(),
+    sizeBytes: integer('size_bytes').default(0).notNull(),
+    lineCount: integer('line_count').default(0).notNull(),
+    sha256: text('sha256').default('').notNull(),
+    isText: integer('is_text', { mode: 'boolean' }).default(true).notNull(),
+    isTruncated: integer('is_truncated', { mode: 'boolean' }).default(false).notNull(),
+    storageKey: text('storage_key').default('').notNull(),
+    contentText: text('content_text').default('').notNull(),
+    symbolsJson: text('symbols_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    uniqueIndex('app_source_files_snap_path_idx').on(table.snapshotId, table.relativePath),
+    index('app_source_files_snap_cat_idx').on(table.snapshotId, table.category),
+  ]
+);
+
+export const appAnalysisRuns = sqliteTable(
+  'app_analysis_runs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    runUid: text('run_uid').notNull().unique(),
+    snapshotId: integer('snapshot_id')
+      .references(() => appSourceSnapshots.id, { onDelete: 'cascade' })
+      .notNull(),
+    appId: integer('app_id').references(() => connectedApps.id, { onDelete: 'cascade' }),
+    mode: text('mode').default('hybrid').notNull(),
+    model: text('model').default('deterministic').notNull(),
+    status: text('status').default('queued').notNull(),
+    progressPercent: integer('progress_percent').default(0).notNull(),
+    stage: text('stage').default('Queued').notNull(),
+    tokensEstimated: integer('tokens_estimated').default(0).notNull(),
+    reportJson: text('report_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    integrationAuditJson: text('integration_audit_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    errorMessage: text('error_message').default('').notNull(),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    startedAt: integer('started_at', { mode: 'timestamp_ms' }),
+    completedAt: integer('completed_at', { mode: 'timestamp_ms' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [index('app_analysis_runs_snap_idx').on(table.snapshotId, table.createdAt)]
+);
+
+export const appFeatureInventory = sqliteTable(
+  'app_feature_inventory',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    snapshotId: integer('snapshot_id')
+      .references(() => appSourceSnapshots.id, { onDelete: 'cascade' })
+      .notNull(),
+    appId: integer('app_id').references(() => connectedApps.id, { onDelete: 'cascade' }),
+    featureKey: text('feature_key').notNull(),
+    category: text('category').default('feature').notNull(),
+    title: text('title').notNull(),
+    description: text('description').default('').notNull(),
+    status: text('status').default('hardcoded').notNull(),
+    confidence: integer('confidence').default(80).notNull(),
+    verifiedCitationCount: integer('verified_citation_count').default(0).notNull(),
+    evidenceJson: text('evidence_json', { mode: 'json' })
+      .$type<Array<Record<string, unknown>>>()
+      .default(sql`'[]'`)
+      .notNull(),
+    existingApiMatch: text('existing_api_match').default('').notNull(),
+    missingApiSpec: text('missing_api_spec').default('').notNull(),
+    controlType: text('control_type').default('').notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    uniqueIndex('app_feature_inventory_snap_key_idx').on(table.snapshotId, table.featureKey),
+    index('app_feature_inventory_app_idx').on(table.appId),
+  ]
+);
+
+export const appControlProposals = sqliteTable(
+  'app_control_proposals',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    proposalUid: text('proposal_uid').notNull().unique(),
+    appId: integer('app_id').references(() => connectedApps.id, { onDelete: 'cascade' }),
+    snapshotId: integer('snapshot_id')
+      .references(() => appSourceSnapshots.id, { onDelete: 'cascade' })
+      .notNull(),
+    featureKey: text('feature_key').default('').notNull(),
+    title: text('title').notNull(),
+    category: text('category').default('control').notNull(),
+    controlType: text('control_type').default('module').notNull(),
+    honestyStatus: text('honesty_status').default('proposal_only_not_wired').notNull(),
+    targetSystem: text('target_system').default('module').notNull(),
+    description: text('description').default('').notNull(),
+    uiSchemaJson: text('ui_schema_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    integrationBundleJson: text('integration_bundle_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    status: text('status').default('proposed').notNull(),
+    approvedModuleId: integer('approved_module_id').references(() => appModules.id, {
+      onDelete: 'set null',
+    }),
+    approvedCollectionId: integer('approved_collection_id').references(() => appCollections.id, {
+      onDelete: 'set null',
+    }),
+    approvedBy: integer('approved_by').references(() => users.id, { onDelete: 'set null' }),
+    approvedAt: integer('approved_at', { mode: 'timestamp_ms' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    index('app_control_proposals_app_idx').on(table.appId, table.status),
+    index('app_control_proposals_snap_idx').on(table.snapshotId),
+  ]
+);
+
+export const appSourceDiffs = sqliteTable(
+  'app_source_diffs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    appId: integer('app_id')
+      .references(() => connectedApps.id, { onDelete: 'cascade' })
+      .notNull(),
+    baseSnapshotId: integer('base_snapshot_id').references(() => appSourceSnapshots.id, {
+      onDelete: 'set null',
+    }),
+    targetSnapshotId: integer('target_snapshot_id')
+      .references(() => appSourceSnapshots.id, { onDelete: 'cascade' })
+      .notNull(),
+    addedFilesCount: integer('added_files_count').default(0).notNull(),
+    modifiedFilesCount: integer('modified_files_count').default(0).notNull(),
+    removedFilesCount: integer('removed_files_count').default(0).notNull(),
+    addedFeaturesJson: text('added_features_json', { mode: 'json' })
+      .$type<Array<Record<string, unknown>>>()
+      .default(sql`'[]'`)
+      .notNull(),
+    modifiedFeaturesJson: text('modified_features_json', { mode: 'json' })
+      .$type<Array<Record<string, unknown>>>()
+      .default(sql`'[]'`)
+      .notNull(),
+    removedFeaturesJson: text('removed_features_json', { mode: 'json' })
+      .$type<Array<Record<string, unknown>>>()
+      .default(sql`'[]'`)
+      .notNull(),
+    apiChangesJson: text('api_changes_json', { mode: 'json' })
+      .$type<Array<Record<string, unknown>>>()
+      .default(sql`'[]'`)
+      .notNull(),
+    breakingWarningsJson: text('breaking_warnings_json', { mode: 'json' })
+      .$type<Array<Record<string, unknown>>>()
+      .default(sql`'[]'`)
+      .notNull(),
+    controlsToUpdateJson: text('controls_to_update_json', { mode: 'json' })
+      .$type<Array<Record<string, unknown>>>()
+      .default(sql`'[]'`)
+      .notNull(),
+    summaryJson: text('summary_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [index('app_source_diffs_app_idx').on(table.appId, table.createdAt)]
+);
+
+export const appAiActions = sqliteTable(
+  'app_ai_actions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    actionUid: text('action_uid').notNull().unique(),
+    appId: integer('app_id')
+      .references(() => connectedApps.id, { onDelete: 'cascade' })
+      .notNull(),
+    role: text('role').default('user').notNull(),
+    message: text('message').notNull(),
+    model: text('model').default('').notNull(),
+    proposalJson: text('proposal_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    status: text('status').default('info').notNull(),
+    executionResultJson: text('execution_result_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    appliedBy: integer('applied_by').references(() => users.id, { onDelete: 'set null' }),
+    appliedAt: integer('applied_at', { mode: 'timestamp_ms' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [index('app_ai_actions_app_idx').on(table.appId, table.createdAt)]
+);
+
+export const appDeployments = sqliteTable(
+  'app_deployments',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    deploymentUid: text('deployment_uid').notNull().unique(),
+    appId: integer('app_id')
+      .references(() => connectedApps.id, { onDelete: 'cascade' })
+      .notNull(),
+    snapshotId: integer('snapshot_id').references(() => appSourceSnapshots.id, {
+      onDelete: 'set null',
+    }),
+    actionType: text('action_type').notNull(),
+    summary: text('summary').default('').notNull(),
+    backupId: integer('backup_id').references(() => backups.id, { onDelete: 'set null' }),
+    beforeStateJson: text('before_state_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    afterStateJson: text('after_state_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    status: text('status').default('applied').notNull(),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [index('app_deployments_app_idx').on(table.appId, table.createdAt)]
+);
+
 // 3. Content Management
 export const categories = sqliteTable('categories', {
   id: integer('id').primaryKey({ autoIncrement: true }),

@@ -11,6 +11,7 @@ import {
   users,
 } from '../../db/schema.ts';
 import { computeSha256, sanitizeText } from '../../lib/security.ts';
+import { runGeminiOpsAudit } from '../../lib/geminiAnalyzer.ts';
 import { buildSdkMediaPath } from '../../lib/products.ts';
 import { isValidRepoName } from '../../lib/validation.ts';
 import { writeAuditLog } from '../audit.ts';
@@ -58,6 +59,14 @@ const ALLOWED_TABLES = new Set([
   'background_jobs',
   'backups',
   'saved_views',
+  'app_source_snapshots',
+  'app_source_files',
+  'app_analysis_runs',
+  'app_feature_inventory',
+  'app_control_proposals',
+  'app_source_diffs',
+  'app_ai_actions',
+  'app_deployments',
 ]);
 
 const BACKUP_TABLES = [
@@ -1000,33 +1009,10 @@ export function registerDevDbFilesAiRoutes(router: WorkerRouter): void {
       .filter(Boolean)
       .join('\n');
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            thinkingConfig: { thinkingLevel: 'HIGH' },
-          },
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      const errText = await response.text();
-      return errorResponse(502, `Gemini API error (${response.status}): ${errText.slice(0, 160)}`);
+    const geminiRes = await runGeminiOpsAudit({ apiKey, prompt });
+    if (!geminiRes.ok) {
+      return errorResponse(geminiRes.status, geminiRes.error);
     }
-
-    const payload = (await response.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text =
-      payload.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text || '')
-        .join('')
-        .trim() || 'No response returned.';
 
     await writeAuditLog(ctx.db, {
       actorId: ctx.adminUser!.id,
@@ -1039,9 +1025,9 @@ export function registerDevDbFilesAiRoutes(router: WorkerRouter): void {
     });
 
     return jsonResponse({
-      model: 'gemini-4-hydrogen',
-      thinkingLevel: 'HIGH',
-      analysis: text,
+      model: geminiRes.model,
+      thinkingLevel: 'high',
+      analysis: geminiRes.text,
     });
   });
 }

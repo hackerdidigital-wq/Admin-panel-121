@@ -29,6 +29,10 @@ function readCsrfCookie(): string | null {
   return null;
 }
 
+export function getCsrfToken(): string | null {
+  return readCsrfCookie() || cachedCsrfToken;
+}
+
 export async function apiRequest<T = unknown>(
   path: string,
   options: RequestInit & { timeoutMs?: number } = {}

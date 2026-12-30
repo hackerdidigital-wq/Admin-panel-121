@@ -20,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ConnectAppModal } from '../components/apps/ConnectAppModal';
+import { SourceZipUploadPanel } from '../components/apps/SourceZipUploadPanel';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useToast } from '../components/common/Toast';
 import { useAppScope, type ConnectedAppRecord } from '../contexts/AppScopeContext';
@@ -760,6 +761,32 @@ export const AppsCenterPage: React.FC<{
             </div>
           </section>
         )}
+
+        <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Upload Complete App Source Code (ZIP)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Upload a single project archive (e.g., Shayari Lok or another Android app) to extract, run AI source analysis, and generate isolated admin controls automatically.
+              </p>
+            </div>
+          </div>
+          <SourceZipUploadPanel
+            onCreatedApp={async (app, initialApiKey) => {
+              setCreatedCredentials({ app, apiKey: initialApiKey });
+              setSdkTestAppUid(app.packageName || app.appUid);
+              if (initialApiKey) setSdkTestKey(initialApiKey);
+              await refreshApps();
+              pushToast({
+                type: 'success',
+                title: `Created isolated workspace for ${app.name}`,
+                description: app.packageName || app.appUid,
+              });
+            }}
+          />
+        </section>
 
         <div className="grid gap-6 lg:grid-cols-12">
           <form

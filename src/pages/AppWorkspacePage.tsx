@@ -30,6 +30,10 @@ import {
   AppPushNotificationsTab,
   type PublicPushConfigState,
 } from '../components/apps/AppPushNotificationsTab';
+import { AppSourceAiTab } from '../components/apps/AppSourceAiTab';
+import { AppAiAssistantTab } from '../components/apps/AppAiAssistantTab';
+import { AppEconomyAndMatrixTab } from '../components/apps/AppEconomyAndMatrixTab';
+import type { AegisEconomyConfig } from '../lib/economyConfig';
 import { useToast } from '../components/common/Toast';
 import { useAppScope, type ConnectedAppRecord } from '../contexts/AppScopeContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -312,6 +316,7 @@ interface WorkspaceResponse {
       storage_bucket?: string;
     };
     flags: Record<string, string | number | boolean>;
+    economy?: AegisEconomyConfig;
     updated_at: string;
   };
   heartbeats?: Array<{
@@ -341,6 +346,9 @@ interface WorkspaceResponse {
 
 type WorkspaceTab =
   | 'overview'
+  | 'economy'
+  | 'source'
+  | 'assistant'
   | 'branding'
   | 'products'
   | 'announcements'
@@ -354,6 +362,9 @@ type WorkspaceTab =
 
 const VALID_WORKSPACE_TABS: ReadonlySet<string> = new Set([
   'overview',
+  'economy',
+  'source',
+  'assistant',
   'branding',
   'products',
   'announcements',
@@ -1480,6 +1491,9 @@ export const AppWorkspacePage: React.FC<{
 
   const tabItems: Array<{ id: WorkspaceTab; label: string }> = [
     { id: 'overview', label: 'Overview & Controls' },
+    { id: 'economy', label: 'Economy & Matrix' },
+    { id: 'source', label: 'Source Code & AI' },
+    { id: 'assistant', label: 'AI Assistant' },
     { id: 'branding', label: 'Branding & Appearance' },
     { id: 'products', label: `Products & Store (${stats.productsCount ?? products.length})` },
     { id: 'announcements', label: `Announcements & Remote (${announcements.length})` },
@@ -4596,6 +4610,52 @@ export const AppWorkspacePage: React.FC<{
             </section>
           )}
         </div>
+      )}
+
+      {tab === 'economy' && (
+        <AppEconomyAndMatrixTab
+          appId={app.id}
+          appName={app.name}
+          packageName={canonicalPackageName}
+          currentVersion={app.currentVersion}
+          versionCode={app.versionCode ?? workspace.remoteConfig?.version_gate?.version_code ?? 1}
+          firebaseProjectId={workspace.remoteConfig?.firebase?.project_id || app.firebaseProjectId || ''}
+          rewardedAdUnitId={workspace.remoteConfig?.ads?.rewarded_ad_unit_id || ''}
+          economy={workspace.remoteConfig?.economy}
+          canManage={canManageAppScoped}
+          onSaved={async () => {
+            await loadWorkspace(true);
+            await refreshApps();
+          }}
+        />
+      )}
+
+      {tab === 'source' && (
+        <AppSourceAiTab
+          appId={app.id}
+          appName={app.name}
+          canUpload={hasPerm('source.upload') || canManageAppScoped}
+          canAnalyze={hasPerm('source.analyze') || canManageAppScoped}
+          canApprove={hasPerm('controls.approve') || canManageAppScoped}
+          onWorkspaceMutated={async () => {
+            await loadWorkspace(true);
+            await refreshApps();
+          }}
+        />
+      )}
+
+      {tab === 'assistant' && (
+        <AppAiAssistantTab
+          appId={app.id}
+          appName={app.name}
+          packageName={canonicalPackageName}
+          canChat={hasPerm('ai.assistant') || canManageAppScoped}
+          canApprove={hasPerm('controls.approve') || canManageAppScoped}
+          onWorkspaceMutated={async () => {
+            await loadWorkspace(true);
+            await refreshApps();
+          }}
+        />
       )}
 
       <ConfirmDialog

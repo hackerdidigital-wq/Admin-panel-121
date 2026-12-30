@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, FileJson, Plus, Terminal, X } from 'lucide-react';
+import { Check, Copy, FileArchive, FileJson, Plus, Terminal, X } from 'lucide-react';
 import { useToast } from '../common/Toast';
 import type { ConnectedAppRecord } from '../../contexts/AppScopeContext';
 import { apiRequest } from '../../lib/api';
@@ -8,6 +8,7 @@ import {
   sanitizeConnectionConfig,
   type QuickConnectAppCandidate,
 } from '../../lib/packageSync';
+import { SourceZipUploadPanel } from './SourceZipUploadPanel';
 
 interface QuickConnectApiResponse {
   sourceFormat: 'connection_json' | 'google_services_json';
@@ -50,7 +51,7 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
   onOpenWorkspace,
 }) => {
   const { pushToast } = useToast();
-  const [mode, setMode] = useState<'form' | 'json'>('form');
+  const [mode, setMode] = useState<'form' | 'json' | 'zip'>('form');
   const [submitting, setSubmitting] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -343,7 +344,7 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
         ) : (
           <div className="mt-4 space-y-4">
             {/* Mode Switcher */}
-            <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs dark:bg-slate-950">
+            <div className="inline-flex flex-wrap rounded-lg bg-slate-100 p-1 text-xs dark:bg-slate-950">
               <button
                 type="button"
                 onClick={() => setMode('form')}
@@ -367,6 +368,18 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
               >
                 <FileJson className="h-3.5 w-3.5" />
                 Quick JSON Connect
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('zip')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium ${
+                  mode === 'zip'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <FileArchive className="h-3.5 w-3.5" />
+                Upload Source ZIP
               </button>
             </div>
 
@@ -512,6 +525,22 @@ export const ConnectAppModal: React.FC<ConnectAppModalProps> = ({
                   </button>
                 </div>
               </form>
+            ) : mode === 'zip' ? (
+              <div className="max-h-[70vh] overflow-y-auto pr-1">
+                <SourceZipUploadPanel
+                  onCancel={handleClose}
+                  onCreatedApp={async (app, initialApiKey) => {
+                    setResultList([{ app, apiKey: initialApiKey }]);
+                    setResultConflicts([]);
+                    pushToast({
+                      type: 'success',
+                      title: `Created workspace for ${app.name}`,
+                      description: app.packageName || app.appUid,
+                    });
+                    await onConnected(app);
+                  }}
+                />
+              </div>
             ) : (
               <form onSubmit={handleQuickJsonSubmit} className="space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
