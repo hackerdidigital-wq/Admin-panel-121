@@ -28,6 +28,7 @@ import { AnalyticsPage, SecurityCenterPage } from './pages/AnalyticsAndSecurityP
 import { GithubCenterPage, SystemManagementPage } from './pages/SystemAndGithubPage';
 import { DatabaseManagementPage, FilesManagementPage } from './pages/DatabaseAndFilesPage';
 import { AuditLogsPage, SettingsPage } from './pages/SettingsAndAuditPage';
+import { ZytrocoreStudioPage } from './pages/ZytrocoreStudioPage';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -80,7 +81,7 @@ function getInitialView(): string {
     const hash = window.location.hash.replace(/^#\/?/, '').trim();
     if (hash) return hash;
   }
-  return 'overview-dashboard';
+  return 'studio-overview';
 }
 
 function findRequiredPermission(viewId: string): string | string[] | undefined {
@@ -188,6 +189,9 @@ const AdminWorkspace: React.FC = () => {
       );
     }
 
+    if (activeView.startsWith('studio-')) {
+      return <ZytrocoreStudioPage subview={activeView} onNavigate={navigate} />;
+    }
     if (activeView === 'overview-dashboard') {
       return <DashboardPage mode="dashboard" onNavigate={navigate} />;
     }

@@ -1,5 +1,12 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { appAnnouncements, appEvents, appUsers, connectedApps, notifications } from '../../db/schema.ts';
+import {
+  appAnnouncements,
+  appEvents,
+  appUsers,
+  connectedApps,
+  notifications,
+  pushDevices,
+} from '../../db/schema.ts';
 import {
   isValidPackageNameFormat,
   normalizePackageName,
@@ -20,13 +27,25 @@ import {
   withUpsertedPushDeviceToken,
   type FcmSendResult,
 } from '../../lib/pushNotifications.ts';
-import { sanitizeText } from '../../lib/security.ts';
+import {
+  decryptPushSecret,
+  encryptPushSecret,
+  hasPushEncryptionKey,
+  isEncryptedPushSecret,
+} from '../../lib/pushCrypto.ts';
+import { isSdkUserTokenFormat, verifySdkUserToken } from '../../lib/offerAuth.ts';
+import { hashFcmToken, maskFcmToken } from '../../lib/pushSystem.ts';
+import { generateUid, sanitizeText } from '../../lib/security.ts';
 import { writeAuditLog } from '../audit.ts';
 import { requireAppAccess } from '../auth.ts';
 import { errorResponse, jsonResponse, queryRecord, readJsonBody } from '../http.ts';
 import type { WorkerRouter } from '../router.ts';
 import type { WorkerContext } from '../types.ts';
-import { authenticateSdkRequest, dispatchWebhooksForEvent } from './multiAppAndSdk.ts';
+import {
+  authenticateSdkRequest,
+  dispatchWebhooksForEvent,
+  ensureAppOfferClaimSecret,
+} from './multiAppAndSdk.ts';
 
 export interface PushHistoryEntry {
   id: number;
@@ -97,11 +116,9 @@ function formatPushEventRow(row: typeof appEvents.$inferSelect): PushHistoryEntr
 
 function formatMaskedRegisteredDevices(settingsJson: unknown) {
   return extractRegisteredPushTokens(settingsJson).map((item) => ({
-    token: item.token,
     tokenPreview:
-      item.token.length > 22
-        ? `${item.token.slice(0, 12)}...${item.token.slice(-6)}`
-        : item.token,
+      item.tokenPreview ||
+      (isEncryptedPushSecret(item.token) ? 'enc:masked' : maskFcmToken(item.token)),
     externalUserId: item.externalUserId || '',
     platform: item.platform || 'android',
     appVersion: item.appVersion || '',
@@ -248,9 +265,19 @@ async function handleAdminPushSend(
     );
   }
 
+  const decryptedKey = await decryptPushSecret(storedConfig.privateKey, ctx.env);
+  if (!decryptedKey.ok) {
+    return errorResponse(503, decryptedKey.error, {
+      code: 'PUSH_ENCRYPTION_KEY_ERROR',
+    });
+  }
+
   const effectivePkg = app.packageName || app.packageOrDomain;
   const result: FcmSendResult = await sendFcmV1Notification({
-    serviceAccount: storedConfig,
+    serviceAccount: {
+      ...storedConfig,
+      privateKey: decryptedKey.value,
+    },
     packageName: effectivePkg,
     input: validated.value,
   });
@@ -537,11 +564,20 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
         defaultTopicRaw ?? existingPub.defaultTopic,
         'all_users'
       );
+      if (ctx.env.APP_ENV === 'production' && !hasPushEncryptionKey(ctx.env)) {
+        return errorResponse(
+          503,
+          'PUSH_ENCRYPTION_KEY must be configured in production before storing Firebase Service Account private keys.',
+          { code: 'PUSH_ENCRYPTION_KEY_REQUIRED' }
+        );
+      }
+      const encryptedPrivateKey = await encryptPushSecret(parsed.config.privateKey, ctx.env);
       nextSettings = withConnectionSettings(
         {
           ...currentSettings,
           pushFcmConfig: {
             ...parsed.config,
+            privateKey: encryptedPrivateKey,
             defaultTopic: nextDefaultTopic,
           },
         },
@@ -672,8 +708,15 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
       platform?: string;
       app_version?: string;
       version_name?: string;
+      version_code?: number;
+      versionCode?: number;
+      locale?: string;
       device_model?: string;
       topics?: string[];
+      opt_in_system?: boolean;
+      opt_in_events?: boolean;
+      opt_in_promotions?: boolean;
+      is_admin_test_device?: boolean;
     }>(ctx.request);
 
     const rawPkg = sanitizeText(body.package_name || body.packageName || '', 180);
@@ -686,10 +729,35 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
       return errorResponse(400, 'A valid fcm_token is required.');
     }
 
-    const externalUserId = sanitizeText(
+    const requestedUserId = sanitizeText(
       body.external_user_id || body.externalUserId || body.user_id || '',
       120
     );
+    const headerUserToken = (ctx.request.headers.get('x-user-token') || '').trim();
+    const authHeader = (ctx.request.headers.get('authorization') || '').trim();
+    const bearerUserToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const candidateUserToken =
+      headerUserToken || (isSdkUserTokenFormat(bearerUserToken) ? bearerUserToken : '');
+
+    // Only bind externalUserId when verified by a valid player HMAC token.
+    // Legacy APKs that omit X-User-Token can still register their device token cleanly.
+    let verifiedExternalUserId = '';
+    if (requestedUserId && candidateUserToken) {
+      const { secret: offerSecret } = await ensureAppOfferClaimSecret(ctx, app);
+      const validUserTok = await verifySdkUserToken(
+        offerSecret,
+        app.id,
+        requestedUserId,
+        candidateUserToken
+      );
+      if (!validUserTok) {
+        return errorResponse(401, 'Invalid player user token for external_user_id.', {
+          code: 'INVALID_USER_TOKEN',
+        });
+      }
+      verifiedExternalUserId = requestedUserId;
+    }
+
     const appVersion = sanitizeText(body.app_version || body.version_name || '', 40);
     const deviceModel = sanitizeText(body.device_model || '', 80);
     const platform = sanitizeText(body.platform || app.platform || 'android', 30);
@@ -703,10 +771,16 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
         ? [fcmTopic]
         : undefined;
 
+    // Compute hash & masked preview from plaintext BEFORE encrypting at rest
+    const tokenHash = await hashFcmToken(token);
+    const tokenPreview = maskFcmToken(token);
+    const storedToken = await encryptPushSecret(token, ctx.env);
+
     const nowIso = new Date().toISOString();
     const nextSettings = withUpsertedPushDeviceToken(app.settingsJson, {
-      token,
-      externalUserId: externalUserId || undefined,
+      token: storedToken,
+      tokenPreview,
+      externalUserId: verifiedExternalUserId || undefined,
       platform,
       appVersion: appVersion || undefined,
       deviceModel: deviceModel || undefined,
@@ -725,11 +799,94 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
       })
       .where(eq(connectedApps.id, app.id));
 
-    if (externalUserId) {
+    // Mirror registration into relational push_devices table (SHA-256 token_hash unique key)
+    const rawVersionCode = Number(body.version_code ?? body.versionCode ?? 0);
+    const versionCode = Number.isInteger(rawVersionCode) && rawVersionCode > 0 ? rawVersionCode : 0;
+    const locale = sanitizeText(body.locale || '', 20);
+    const optInSystem = typeof body.opt_in_system === 'boolean' ? body.opt_in_system : true;
+    const optInEvents = typeof body.opt_in_events === 'boolean' ? body.opt_in_events : true;
+    const optInPromotions = typeof body.opt_in_promotions === 'boolean' ? body.opt_in_promotions : true;
+    const nowDate = new Date();
+
+    const existingDevice = await ctx.db
+      .select()
+      .from(pushDevices)
+      .where(and(eq(pushDevices.appId, app.id), eq(pushDevices.tokenHash, tokenHash)))
+      .limit(1)
+      .catch(() => []);
+
+    if (existingDevice[0]) {
+      const mergedTopics = Array.from(
+        new Set([...(existingDevice[0].topicsJson || []), ...(topics || [])].filter(Boolean))
+      ).slice(0, 12);
+      await ctx.db
+        .update(pushDevices)
+        .set({
+          tokenValue: storedToken,
+          tokenPreview,
+          externalUserId: verifiedExternalUserId || existingDevice[0].externalUserId,
+          platform: platform || existingDevice[0].platform,
+          appVersion: appVersion || existingDevice[0].appVersion,
+          versionCode: versionCode || existingDevice[0].versionCode,
+          deviceModel: deviceModel || existingDevice[0].deviceModel,
+          locale: locale || existingDevice[0].locale,
+          topicsJson: mergedTopics,
+          notificationsGranted:
+            notificationsGranted !== undefined
+              ? notificationsGranted
+              : existingDevice[0].notificationsGranted,
+          optInSystem:
+            typeof body.opt_in_system === 'boolean'
+              ? optInSystem
+              : existingDevice[0].optInSystem,
+          optInEvents:
+            typeof body.opt_in_events === 'boolean'
+              ? optInEvents
+              : existingDevice[0].optInEvents,
+          optInPromotions:
+            typeof body.opt_in_promotions === 'boolean'
+              ? optInPromotions
+              : existingDevice[0].optInPromotions,
+          status: 'active',
+          lastErrorCode: '',
+          lastSeenAt: nowDate,
+          updatedAt: nowDate,
+        })
+        .where(eq(pushDevices.id, existingDevice[0].id))
+        .catch(() => {});
+    } else {
+      await ctx.db
+        .insert(pushDevices)
+        .values({
+          deviceUid: generateUid('pdev'),
+          appId: app.id,
+          tokenHash,
+          tokenValue: storedToken,
+          tokenPreview,
+          externalUserId: verifiedExternalUserId,
+          platform,
+          appVersion,
+          versionCode,
+          deviceModel,
+          locale,
+          topicsJson: topics || ['all_users'],
+          notificationsGranted: notificationsGranted ?? null,
+          optInSystem,
+          optInEvents,
+          optInPromotions,
+          isAdminTestDevice: false,
+          status: 'active',
+          lastSeenAt: nowDate,
+          updatedAt: nowDate,
+        })
+        .catch(() => {});
+    }
+
+    if (verifiedExternalUserId) {
       const existingUsers = await ctx.db
         .select()
         .from(appUsers)
-        .where(and(eq(appUsers.appId, app.id), eq(appUsers.externalUserId, externalUserId)))
+        .where(and(eq(appUsers.appId, app.id), eq(appUsers.externalUserId, verifiedExternalUserId)))
         .limit(1);
       if (existingUsers[0]) {
         await ctx.db
@@ -737,7 +894,8 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
           .set({
             metadata: {
               ...asObj(existingUsers[0].metadata),
-              fcmToken: token,
+              fcmTokenHash: tokenHash,
+              fcmTokenPreview: tokenPreview,
               fcmTopic: fcmTopic || 'all_users',
               notificationsGranted,
               fcmUpdatedAt: nowIso,
@@ -753,6 +911,7 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
     return jsonResponse({
       ok: true,
       registered: true,
+      token_preview: tokenPreview,
       package_name: app.packageName || app.packageOrDomain,
       default_topic: publicCfg.defaultTopic,
       registered_devices_count: publicCfg.registeredDevicesCount,

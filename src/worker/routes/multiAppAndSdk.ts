@@ -66,6 +66,8 @@ import {
   redactPushSecretsFromSettingsJson,
   withUpsertedPushDeviceToken,
 } from '../../lib/pushNotifications.ts';
+import { encryptPushSecret } from '../../lib/pushCrypto.ts';
+import { hashFcmToken, maskFcmToken } from '../../lib/pushSystem.ts';
 import { signSdkUserToken } from '../../lib/offerAuth.ts';
 import { computeSha256, generateSessionToken, generateUid, sanitizeText } from '../../lib/security.ts';
 import { parsePaginationQuery, slugify } from '../../lib/validation.ts';
@@ -2809,10 +2811,18 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
     const now = new Date();
     let appUser: typeof appUsers.$inferSelect;
     const isNew = !existing;
+    const fcmTokenHash = validFcmToken ? await hashFcmToken(validFcmToken) : '';
+    const fcmTokenPreview = validFcmToken ? maskFcmToken(validFcmToken) : '';
     const mergedUserMetadata = {
       ...(existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
       ...(body.metadata && typeof body.metadata === 'object' ? body.metadata : {}),
-      ...(validFcmToken ? { fcmToken: validFcmToken, fcmUpdatedAt: now.toISOString() } : {}),
+      ...(validFcmToken
+        ? {
+            fcmTokenHash,
+            fcmTokenPreview,
+            fcmUpdatedAt: now.toISOString(),
+          }
+        : {}),
     };
 
     if (existing) {
@@ -2866,8 +2876,10 @@ export function registerMultiAppAndSdkRoutes(router: WorkerRouter): void {
         : {};
 
     if (validFcmToken) {
+      const storedFcmToken = await encryptPushSecret(validFcmToken, ctx.env);
       nextSettingsJson = withUpsertedPushDeviceToken(nextSettingsJson, {
-        token: validFcmToken,
+        token: storedFcmToken,
+        tokenPreview: fcmTokenPreview,
         externalUserId,
         platform: app.platform,
         appVersion: appUser.appVersion || undefined,

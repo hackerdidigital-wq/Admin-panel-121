@@ -24,3 +24,8 @@ migrations_dir = "migrations"
 # [[r2_buckets]]
 # binding = "SOURCE_BUCKET"
 # bucket_name = "aegis-source-archives"
+
+# Scheduled push notification dispatcher (runs only queued due campaigns; zero sends unless explicitly scheduled).
+[triggers]
+crons = ["* * * * *"]
+

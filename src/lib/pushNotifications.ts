@@ -30,6 +30,7 @@ export interface StoredPushFcmConfig {
 
 export interface StoredPushDeviceToken {
   token: string;
+  tokenPreview?: string;
   externalUserId?: string;
   platform?: string;
   appVersion?: string;
@@ -380,6 +381,7 @@ export function extractRegisteredPushTokens(settingsJson: unknown): StoredPushDe
       const fcmTopic = sanitizeTopicName(r.fcmTopic ?? r.fcm_topic, '');
       return {
         token,
+        tokenPreview: cleanStr(r.tokenPreview, 48) || undefined,
         externalUserId: cleanStr(r.externalUserId, 120) || undefined,
         platform: cleanStr(r.platform, 30) || undefined,
         appVersion: cleanStr(r.appVersion, 40) || undefined,
@@ -414,6 +416,7 @@ export function withUpsertedPushDeviceToken(
   ).slice(0, 12);
   const mergedEntry: StoredPushDeviceToken = {
     token: entry.token,
+    tokenPreview: entry.tokenPreview ?? prevEntry?.tokenPreview,
     externalUserId: entry.externalUserId ?? prevEntry?.externalUserId,
     platform: entry.platform ?? prevEntry?.platform,
     appVersion: entry.appVersion ?? prevEntry?.appVersion,
@@ -461,12 +464,14 @@ export function extractPublicPushConfig(settingsJson: unknown): PublicPushConfig
 }
 
 /**
- * Ensures sensitive FCM Service Account private keys stored inside `connectedApps.settingsJson`
- * are NEVER leaked in Admin workspace/overview payloads or SDK responses.
+ * Ensures sensitive FCM Service Account private keys, offer signing secrets, and raw
+ * FCM device tokens stored inside `connectedApps.settingsJson` are NEVER leaked in
+ * Admin workspace/overview payloads, Multi-App routes, Master Control routes, or SDK responses.
  */
 export function redactPushSecretsFromSettingsJson(settingsJson: unknown): Record<string, unknown> {
   const current = { ...asRecord(settingsJson) };
   delete current.offerClaimSecret;
+  delete current.pushDeviceTokens;
   if ('pushFcmConfig' in current) {
     const publicCfg = extractPublicPushConfig(current);
     current.pushFcmConfig = {

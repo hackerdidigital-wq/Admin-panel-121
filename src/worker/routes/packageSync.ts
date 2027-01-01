@@ -10,6 +10,7 @@ import {
   appRemoteConfigs,
   connectedApps,
   featureFlags,
+  pushDevices,
 } from '../../db/schema.ts';
 import { ensureSystemSeeded } from '../../db/seed.ts';
 import {
@@ -30,6 +31,8 @@ import {
   sanitizeTopicName,
   withUpsertedPushDeviceToken,
 } from '../../lib/pushNotifications.ts';
+import { encryptPushSecret } from '../../lib/pushCrypto.ts';
+import { hashFcmToken, maskFcmToken } from '../../lib/pushSystem.ts';
 import {
   CANDY_MIND_MATCH_DEFAULTS,
   CANDY_MIND_MATCH_PACKAGE,
@@ -872,7 +875,13 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         sanitizedMetadata[safeKey] = sanitizeText(mv, 500);
       }
     }
-    if (hasValidFcmToken) sanitizedMetadata.fcm_token = fcmToken;
+    const hbTokenHash = hasValidFcmToken ? await hashFcmToken(fcmToken) : '';
+    const hbTokenPreview = hasValidFcmToken ? maskFcmToken(fcmToken) : '';
+    if (hasValidFcmToken) {
+      delete sanitizedMetadata.fcm_token;
+      sanitizedMetadata.fcm_token_preview = hbTokenPreview;
+      sanitizedMetadata.fcm_token_hash_prefix = hbTokenHash.slice(0, 12);
+    }
     if (fcmTopic) sanitizedMetadata.fcm_topic = fcmTopic;
     if (notificationsGranted !== undefined) {
       sanitizedMetadata.notifications_granted = notificationsGranted;
@@ -909,7 +918,11 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     if (clientScreen) mergedPayload.screen = clientScreen;
     if (clientTrigger) mergedPayload.trigger = clientTrigger;
     if (typeof body.is_online === 'boolean') mergedPayload.is_online = body.is_online;
-    if (hasValidFcmToken) mergedPayload.fcm_token = fcmToken;
+    if (hasValidFcmToken) {
+      delete mergedPayload.fcm_token;
+      mergedPayload.fcm_token_preview = hbTokenPreview;
+      mergedPayload.fcm_token_hash_prefix = hbTokenHash.slice(0, 12);
+    }
     if (fcmTopic) mergedPayload.fcm_topic = fcmTopic;
     if (notificationsGranted !== undefined) {
       mergedPayload.notifications_granted = notificationsGranted;
@@ -966,8 +979,10 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     }
 
     if (hasValidFcmToken) {
+      const storedHbToken = await encryptPushSecret(fcmToken, ctx.env);
       finalSettings = withUpsertedPushDeviceToken(finalSettings, {
-        token: fcmToken,
+        token: storedHbToken,
+        tokenPreview: hbTokenPreview,
         externalUserId: extUserId || undefined,
         platform,
         appVersion: versionName || app.currentVersion,
@@ -978,6 +993,65 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         topics: fcmTopic ? [fcmTopic] : undefined,
         updatedAt: lastSeenDate.toISOString(),
       });
+
+      const hbVersionCode = parseVersionCode(body.version_code ?? body.versionCode ?? 0) ?? 0;
+      const existingHbDev = await ctx.db
+        .select()
+        .from(pushDevices)
+        .where(and(eq(pushDevices.appId, app.id), eq(pushDevices.tokenHash, hbTokenHash)))
+        .limit(1)
+        .catch(() => []);
+      if (existingHbDev[0]) {
+        const mergedTopics = Array.from(
+          new Set([...(existingHbDev[0].topicsJson || []), ...(fcmTopic ? [fcmTopic] : [])].filter(Boolean))
+        ).slice(0, 12);
+        await ctx.db
+          .update(pushDevices)
+          .set({
+            tokenValue: storedHbToken,
+            tokenPreview: hbTokenPreview,
+            externalUserId: extUserId || existingHbDev[0].externalUserId,
+            platform: platform || existingHbDev[0].platform,
+            appVersion: versionName || existingHbDev[0].appVersion,
+            versionCode: hbVersionCode > 0 ? hbVersionCode : existingHbDev[0].versionCode,
+            deviceModel: deviceInfo.device_model || existingHbDev[0].deviceModel,
+            topicsJson: mergedTopics,
+            notificationsGranted:
+              notificationsGranted !== undefined
+                ? notificationsGranted
+                : existingHbDev[0].notificationsGranted,
+            status: 'active',
+            lastSeenAt: lastSeenDate,
+            updatedAt: new Date(),
+          })
+          .where(eq(pushDevices.id, existingHbDev[0].id))
+          .catch(() => {});
+      } else {
+        await ctx.db
+          .insert(pushDevices)
+          .values({
+            deviceUid: generateUid('pdev'),
+            appId: app.id,
+            tokenHash: hbTokenHash,
+            tokenValue: storedHbToken,
+            tokenPreview: hbTokenPreview,
+            externalUserId: extUserId || '',
+            platform: platform || 'android',
+            appVersion: versionName || app.currentVersion || '',
+            versionCode: hbVersionCode > 0 ? hbVersionCode : 0,
+            deviceModel: deviceInfo.device_model || '',
+            topicsJson: fcmTopic ? [fcmTopic] : ['all_users'],
+            notificationsGranted: notificationsGranted ?? null,
+            optInSystem: true,
+            optInEvents: true,
+            optInPromotions: true,
+            isAdminTestDevice: false,
+            status: 'active',
+            lastSeenAt: lastSeenDate,
+            updatedAt: new Date(),
+          })
+          .catch(() => {});
+      }
     }
 
     if (!registered || hasValidFcmToken || notificationsGranted !== undefined || fcmTopic) {

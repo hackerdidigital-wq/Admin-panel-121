@@ -339,10 +339,11 @@ test('Push Notifications API routes save Firebase credentials without leaking se
 
     const afterRegCfg = await apiCall(env, 'GET', `/api/apps/${candyApp.id}/push/config`, { cookie });
     const afterRegJson = (await afterRegCfg.json()) as {
-      registeredDevices: Array<{ token: string; deviceModel: string }>;
+      registeredDevices: Array<{ token?: string; tokenPreview: string; deviceModel: string }>;
     };
     assert.equal(afterRegJson.registeredDevices.length >= 1, true);
-    assert.equal(afterRegJson.registeredDevices[0].token, sampleToken);
+    assert.equal(afterRegJson.registeredDevices[0].token, undefined);
+    assert.ok(afterRegJson.registeredDevices[0].tokenPreview.includes('...'));
 
     // 6. Mock globalThis.fetch to test success + failure FCM HTTP v1 dispatches
     let fcmMode: 'success' | 'fail' = 'success';
@@ -668,7 +669,8 @@ test('Candy Mind Match heartbeat syncs FCM metadata on auto-registration and pus
         firebaseAppId: string;
       };
       registeredDevices: Array<{
-        token: string;
+        token?: string;
+        tokenPreview: string;
         fcmTopic?: string;
         notificationsGranted?: boolean;
         trigger?: string;
@@ -678,7 +680,8 @@ test('Candy Mind Match heartbeat syncs FCM metadata on auto-registration and pus
     assert.equal(cfgJson.config.firebaseProjectId, 'psychic-advantage-nsmzh');
     assert.equal(cfgJson.config.firebaseProjectNumber, '663704095886');
     assert.equal(cfgJson.config.firebaseAppId, '1:663704095886:android:51917d3b7fb6839b798ddf');
-    assert.equal(cfgJson.registeredDevices[0].token, hbToken2);
+    assert.equal(cfgJson.registeredDevices[0].token, undefined);
+    assert.ok(cfgJson.registeredDevices[0].tokenPreview.includes('...'));
     assert.equal(cfgJson.registeredDevices[0].fcmTopic, 'all_users');
     assert.equal(cfgJson.registeredDevices[0].notificationsGranted, false);
     assert.equal(cfgJson.registeredDevices[0].trigger, 'fcm_token_refresh');

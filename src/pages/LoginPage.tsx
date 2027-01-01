@@ -9,9 +9,9 @@ import {
   Lock,
   Moon,
   RefreshCw,
-  ShieldCheck,
   Sun,
 } from 'lucide-react';
+import { ZytrocoreLogo } from '../components/common/ZytrocoreLogo';
 import { useAuth } from '../contexts/AuthContext';
 
 export const LoginPage: React.FC = () => {
@@ -97,11 +97,9 @@ export const LoginPage: React.FC = () => {
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <header className="flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 sm:px-6 dark:border-slate-800 dark:bg-slate-950">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white">
-            <ShieldCheck className="h-4 w-4" strokeWidth={2} />
-          </div>
+          <ZytrocoreLogo size={28} />
           <span className="font-display text-sm font-semibold tracking-tight">
-            Aegis Enterprise Console
+            Zytrocore Digital Studio
           </span>
         </div>
 
@@ -334,15 +332,15 @@ export const LoginPage: React.FC = () => {
           <section className="order-last flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 sm:p-8 lg:order-first lg:col-span-7 dark:border-slate-800 dark:bg-slate-900">
             <div>
               <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
-                Enterprise Administration Platform
+                Candy Mind Match Live-Ops Console · Digital Hacker
               </p>
               <h1 className="mt-2 font-display text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl dark:text-slate-100">
-                Unified Governance, Security, and Operations
+                Unified Remote Controls, Events, Assets, and Publishing
               </h1>
               <p className="mt-3 max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                Zero-cost serverless administration running on Cloudflare Workers &amp; D1 SQLite.
-                Administer users, granular RBAC policies, D1 backups, audit hash chains, support
-                queues, and GitHub CI/CD telemetry from one unified console.
+                Manage Candy Mind Match remotely on Cloudflare Workers &amp; D1 SQLite via the Aegis
+                console backend. Configure ads, feature flags, festivals, asset registries, daily
+                rewards, announcements, and verified Draft-to-Publish revisions with rollback.
               </p>
 
               <div className="mt-6 grid gap-4 sm:mt-8 sm:grid-cols-2">
@@ -352,8 +350,8 @@ export const LoginPage: React.FC = () => {
                     <span>Zero Hardcoded Credentials</span>
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    Password-only PBKDF2-SHA256 authentication, HttpOnly session cookies, no
-                    third-party OAuth required, and optional RFC 6238 TOTP 2FA.
+                    Password-only PBKDF2-SHA256 authentication, HttpOnly session cookies, RBAC role
+                    controls, and optional RFC 6238 TOTP 2FA.
                   </p>
                 </div>
                 <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-800">
@@ -362,8 +360,8 @@ export const LoginPage: React.FC = () => {
                     <span>Cloudflare D1 &amp; Hash-Chained Audit</span>
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    40 relational SQLite tables with Multi-App isolation, SHA-256 hash-chained audit
-                    logs, and verifiable logical backups.
+                    57 relational SQLite tables with Multi-App isolation, SHA-256 hash-chained audit
+                    logs, and Draft-Validate-Publish-Rollback history.
                   </p>
                 </div>
               </div>

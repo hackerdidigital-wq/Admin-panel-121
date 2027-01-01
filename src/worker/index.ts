@@ -1,5 +1,6 @@
 import { handleApiRequest } from './app.ts';
 import { withSecurityHeaders } from './http.ts';
+import { processDuePushCampaigns } from './routes/pushSystem.ts';
 import type { WorkerEnv, WorkerExecutionContext } from './types.ts';
 
 export default {
@@ -25,5 +26,18 @@ export default {
     }
 
     return new Response('Static ASSETS binding not configured.', { status: 404 });
+  },
+
+  async scheduled(
+    _controller: { scheduledTime?: number; cron?: string },
+    env: WorkerEnv,
+    ctx?: WorkerExecutionContext
+  ): Promise<void> {
+    const work = processDuePushCampaigns(env);
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(work);
+    } else {
+      await work;
+    }
   },
 };

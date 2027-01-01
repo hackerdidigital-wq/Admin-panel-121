@@ -1274,6 +1274,289 @@ export const savedViews = sqliteTable(
   (table) => [index('saved_views_user_scope_idx').on(table.userId, table.scope)]
 );
 
+// Zytrocore Digital Studio — Events, Asset Registry, and Config Publish/Rollback Revisions
+export const studioEvents = sqliteTable(
+  'studio_events',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    eventUid: text('event_uid').notNull().unique(),
+    appId: integer('app_id').references(() => connectedApps.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    description: text('description').default('').notNull(),
+    category: text('category').default('indian_festival').notNull(),
+    status: text('status').default('draft').notNull(),
+    schedulingMode: text('scheduling_mode').default('auto').notNull(),
+    manualOverride: integer('manual_override', { mode: 'boolean' }).default(false).notNull(),
+    startsAt: integer('starts_at', { mode: 'timestamp_ms' }),
+    endsAt: integer('ends_at', { mode: 'timestamp_ms' }),
+    priority: integer('priority').default(10).notNull(),
+    themeKey: text('theme_key').default('').notNull(),
+    primaryColor: text('primary_color').default('#FF4081').notNull(),
+    accentColor: text('accent_color').default('#FFD54F').notNull(),
+    badgeText: text('badge_text').default('EVENT').notNull(),
+    bannerTitle: text('banner_title').default('').notNull(),
+    bannerMessage: text('banner_message').default('').notNull(),
+    ctaLabel: text('cta_label').default('Play Now').notNull(),
+    actionType: text('action_type').default('PLAY').notNull(),
+    actionTarget: text('action_target').default('').notNull(),
+    backgroundAssetId: integer('background_asset_id'),
+    logoAssetId: integer('logo_asset_id'),
+    bannerAssetId: integer('banner_asset_id'),
+    rewardJson: text('reward_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    notificationTitle: text('notification_title').default('').notNull(),
+    notificationBody: text('notification_body').default('').notNull(),
+    regionTag: text('region_tag').default('global').notNull(),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    index('studio_events_app_cat_idx').on(table.appId, table.category, table.status),
+    index('studio_events_schedule_idx').on(table.startsAt, table.endsAt),
+  ]
+);
+
+export const studioAssets = sqliteTable(
+  'studio_assets',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    assetUid: text('asset_uid').notNull().unique(),
+    appId: integer('app_id').references(() => connectedApps.id, { onDelete: 'cascade' }),
+    fileId: integer('file_id').references(() => files.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    assetType: text('asset_type').default('banner').notNull(),
+    url: text('url').notNull(),
+    mimeType: text('mime_type').default('image/png').notNull(),
+    sizeBytes: integer('size_bytes').default(0).notNull(),
+    widthPx: integer('width_px'),
+    heightPx: integer('height_px'),
+    altText: text('alt_text').default('').notNull(),
+    clientSupport: text('client_support').default('requires_apk_update').notNull(),
+    versionTag: text('version_tag').default('v1').notNull(),
+    status: text('status').default('active').notNull(),
+    replacesAssetId: integer('replaces_asset_id'),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [index('studio_assets_app_type_idx').on(table.appId, table.assetType, table.status)]
+);
+
+export const studioConfigRevisions = sqliteTable(
+  'studio_config_revisions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    revisionUid: text('revision_uid').notNull().unique(),
+    appId: integer('app_id').references(() => connectedApps.id, { onDelete: 'cascade' }),
+    revisionNumber: integer('revision_number').default(1).notNull(),
+    label: text('label').default('').notNull(),
+    changeSummary: text('change_summary').default('').notNull(),
+    status: text('status').default('draft').notNull(),
+    snapshotJson: text('snapshot_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    diffJson: text('diff_json', { mode: 'json' })
+      .$type<Array<{ path: string; before: unknown; after: unknown }>>()
+      .default(sql`'[]'`)
+      .notNull(),
+    validationJson: text('validation_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    verifyStatus: text('verify_status').default('unverified').notNull(),
+    verifySha256: text('verify_sha256').default('').notNull(),
+    verifyAt: integer('verify_at', { mode: 'timestamp_ms' }),
+    verifyDetailsJson: text('verify_details_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    rollbackOfId: integer('rollback_of_id'),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    publishedBy: integer('published_by').references(() => users.id, { onDelete: 'set null' }),
+    publishedAt: integer('published_at', { mode: 'timestamp_ms' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    index('studio_revisions_app_status_idx').on(
+      table.appId,
+      table.status,
+      table.revisionNumber
+    ),
+  ]
+);
+
+// 10. Scalable Push Notification System & In-App Inbox (migration 0010)
+export const pushDevices = sqliteTable(
+  'push_devices',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    deviceUid: text('device_uid').notNull().unique(),
+    appId: integer('app_id')
+      .references(() => connectedApps.id, { onDelete: 'cascade' })
+      .notNull(),
+    tokenHash: text('token_hash').notNull(),
+    tokenValue: text('token_value').notNull(),
+    tokenPreview: text('token_preview').default('').notNull(),
+    externalUserId: text('external_user_id').default('').notNull(),
+    platform: text('platform').default('android').notNull(),
+    appVersion: text('app_version').default('').notNull(),
+    versionCode: integer('version_code').default(0).notNull(),
+    deviceModel: text('device_model').default('').notNull(),
+    locale: text('locale').default('').notNull(),
+    topicsJson: text('topics_json', { mode: 'json' })
+      .$type<string[]>()
+      .default(sql`'[]'`)
+      .notNull(),
+    notificationsGranted: integer('notifications_granted', { mode: 'boolean' }),
+    optInSystem: integer('opt_in_system', { mode: 'boolean' }).default(true).notNull(),
+    optInEvents: integer('opt_in_events', { mode: 'boolean' }).default(true).notNull(),
+    optInPromotions: integer('opt_in_promotions', { mode: 'boolean' }).default(true).notNull(),
+    isAdminTestDevice: integer('is_admin_test_device', { mode: 'boolean' }).default(false).notNull(),
+    status: text('status').default('active').notNull(),
+    lastErrorCode: text('last_error_code').default('').notNull(),
+    lastErrorAt: integer('last_error_at', { mode: 'timestamp_ms' }),
+    lastSeenAt: integer('last_seen_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    uniqueIndex('push_devices_app_token_hash_idx').on(table.appId, table.tokenHash),
+    index('push_devices_app_status_id_idx').on(table.appId, table.status, table.id),
+    index('push_devices_app_user_idx').on(table.appId, table.externalUserId),
+  ]
+);
+
+export const pushCampaigns = sqliteTable(
+  'push_campaigns',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    campaignUid: text('campaign_uid').notNull().unique(),
+    appId: integer('app_id')
+      .references(() => connectedApps.id, { onDelete: 'cascade' })
+      .notNull(),
+    eventId: integer('event_id').references(() => studioEvents.id, { onDelete: 'set null' }),
+    idempotencyKey: text('idempotency_key').default('').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    imageUrl: text('image_url').default('').notNull(),
+    deepLink: text('deep_link').default('').notNull(),
+    screen: text('screen').default('').notNull(),
+    level: text('level').default('').notNull(),
+    externalUrl: text('external_url').default('').notNull(),
+    channelId: text('channel_id').default('candy_mind_match_alerts').notNull(),
+    category: text('category').default('announcement').notNull(),
+    sendPush: integer('send_push', { mode: 'boolean' }).default(true).notNull(),
+    sendInApp: integer('send_in_app', { mode: 'boolean' }).default(true).notNull(),
+    targetMode: text('target_mode').default('all_eligible').notNull(),
+    targetDeviceId: integer('target_device_id').references(() => pushDevices.id, {
+      onDelete: 'set null',
+    }),
+    targetTopic: text('target_topic').default('all_users').notNull(),
+    segmentFilterJson: text('segment_filter_json', { mode: 'json' })
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'`)
+      .notNull(),
+    status: text('status').default('draft').notNull(),
+    scheduledAt: integer('scheduled_at', { mode: 'timestamp_ms' }),
+    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+    autoEventEnabled: integer('auto_event_enabled', { mode: 'boolean' }).default(false).notNull(),
+    eventTriggerType: text('event_trigger_type').default('').notNull(),
+    cursorDeviceId: integer('cursor_device_id').default(0).notNull(),
+    eligibleCount: integer('eligible_count').default(0).notNull(),
+    acceptedCount: integer('accepted_count').default(0).notNull(),
+    failedCount: integer('failed_count').default(0).notNull(),
+    invalidTokenCount: integer('invalid_token_count').default(0).notNull(),
+    permissionDeniedCount: integer('permission_denied_count').default(0).notNull(),
+    optedOutCount: integer('opted_out_count').default(0).notNull(),
+    inAppNotificationId: integer('in_app_notification_id'),
+    errorSummary: text('error_summary').default('').notNull(),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    startedAt: integer('started_at', { mode: 'timestamp_ms' }),
+    completedAt: integer('completed_at', { mode: 'timestamp_ms' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    index('push_campaigns_app_status_sched_idx').on(table.appId, table.status, table.scheduledAt),
+  ]
+);
+
+export const pushDeliveryLogs = sqliteTable(
+  'push_delivery_logs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    campaignId: integer('campaign_id')
+      .references(() => pushCampaigns.id, { onDelete: 'cascade' })
+      .notNull(),
+    deviceId: integer('device_id').references(() => pushDevices.id, { onDelete: 'set null' }),
+    tokenPreview: text('token_preview').default('').notNull(),
+    status: text('status').default('accepted').notNull(),
+    httpStatus: integer('http_status').default(0).notNull(),
+    fcmMessageId: text('fcm_message_id').default('').notNull(),
+    errorCode: text('error_code').default('').notNull(),
+    errorMessage: text('error_message').default('').notNull(),
+    attemptCount: integer('attempt_count').default(1).notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    index('push_delivery_logs_campaign_idx').on(table.campaignId, table.status, table.id),
+  ]
+);
+
+export const inAppNotifications = sqliteTable(
+  'in_app_notifications',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    notificationUid: text('notification_uid').notNull().unique(),
+    appId: integer('app_id')
+      .references(() => connectedApps.id, { onDelete: 'cascade' })
+      .notNull(),
+    campaignId: integer('campaign_id').references(() => pushCampaigns.id, {
+      onDelete: 'set null',
+    }),
+    eventId: integer('event_id').references(() => studioEvents.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    imageUrl: text('image_url').default('').notNull(),
+    category: text('category').default('announcement').notNull(),
+    deepLink: text('deep_link').default('').notNull(),
+    screen: text('screen').default('').notNull(),
+    level: text('level').default('').notNull(),
+    externalUrl: text('external_url').default('').notNull(),
+    active: integer('active', { mode: 'boolean' }).default(true).notNull(),
+    priority: integer('priority').default(10).notNull(),
+    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+    publishedAt: integer('published_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    index('in_app_notifications_app_pub_idx').on(table.appId, table.active, table.publishedAt),
+  ]
+);
+
+export const inAppNotificationReads = sqliteTable(
+  'in_app_notification_reads',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    notificationId: integer('notification_id')
+      .references(() => inAppNotifications.id, { onDelete: 'cascade' })
+      .notNull(),
+    userKey: text('user_key').notNull(),
+    readAt: integer('read_at', { mode: 'timestamp_ms' }).$defaultFn(nowMs).notNull(),
+  },
+  (table) => [
+    uniqueIndex('in_app_reads_notif_user_idx').on(table.notificationId, table.userKey),
+    index('in_app_reads_user_idx').on(table.userKey),
+  ]
+);
+
 // Relations
 export const rolesRelations = relations(roles, ({ many }) => ({
   users: many(users),

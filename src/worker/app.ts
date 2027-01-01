@@ -24,8 +24,10 @@ import { registerOpsAndSecurityRoutes } from './routes/opsAndSecurity.ts';
 import { registerPackageSyncRoutes } from './routes/packageSync.ts';
 import { registerProductsAndSyncRoutes } from './routes/productsAndSync.ts';
 import { registerPushNotificationRoutes } from './routes/pushNotifications.ts';
+import { registerPushSystemRoutes } from './routes/pushSystem.ts';
 import { registerSourceAnalyzerRoutes } from './routes/sourceAnalyzer.ts';
 import { registerUsersAndRolesRoutes } from './routes/usersAndRoles.ts';
+import { registerZytrocoreStudioRoutes } from './routes/zytrocoreStudio.ts';
 import type { WorkerContext, WorkerEnv, WorkerExecutionContext } from './types.ts';
 
 let configuredLimitPerMin = 180;
@@ -40,8 +42,10 @@ function createRouter(): WorkerRouter {
   registerAppBrandingRoutes(router);
   registerProductsAndSyncRoutes(router);
   registerPushNotificationRoutes(router);
+  registerPushSystemRoutes(router);
   registerAppMasterControlRoutes(router);
   registerSourceAnalyzerRoutes(router);
+  registerZytrocoreStudioRoutes(router);
   registerUsersAndRolesRoutes(router);
   registerContentAndCommsRoutes(router);
   registerCommerceAndAppRoutes(router);

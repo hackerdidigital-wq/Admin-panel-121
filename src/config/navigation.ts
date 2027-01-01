@@ -5,9 +5,11 @@ import {
   BarChart3,
   Bell,
   Boxes,
+  Calendar,
   Database,
   FileText,
   FolderOpen,
+  Gamepad2,
   GitBranch,
   KeyRound,
   LayoutDashboard,
@@ -37,6 +39,30 @@ export interface SidebarModule {
 }
 
 export const SIDEBAR_MODULES: SidebarModule[] = [
+  {
+    id: 'zytrocore',
+    code: 'Z',
+    label: 'Candy Mind Match Studio',
+    icon: Gamepad2,
+    permission: 'apps.read',
+    submenus: [
+      { id: 'studio-overview', label: 'Studio Overview', permission: 'apps.read' },
+      { id: 'studio-live-controls', label: 'Live Game Controls', permission: 'apps.read' },
+      { id: 'studio-events-festivals', label: 'Festival & Event Calendar', permission: 'apps.read' },
+      { id: 'studio-events-days', label: 'National & Intl Days', permission: 'apps.read' },
+      { id: 'studio-events-regional', label: 'Regional Events', permission: 'apps.read' },
+      { id: 'studio-events-seasonal', label: 'Weather & Seasonal Themes', permission: 'apps.read' },
+      { id: 'studio-assets-brand', label: 'Background & Logo Manager', permission: 'apps.read' },
+      { id: 'studio-assets-skins', label: 'Candy Skin Manager', permission: 'apps.read' },
+      { id: 'studio-assets-banners', label: 'Banner & Thumbnail Manager', permission: 'apps.read' },
+      { id: 'studio-rewards', label: 'Difficulty & Reward Controls', permission: 'apps.read' },
+      { id: 'studio-push', label: 'Push & Inbox Center', permission: 'apps.read' },
+      { id: 'studio-revisions', label: 'Remote Config History', permission: 'apps.read' },
+      { id: 'studio-publish', label: 'Preview & Publish', permission: 'apps.read' },
+      { id: 'studio-rollback', label: 'Rollback & Version History', permission: 'apps.read' },
+      { id: 'studio-legal', label: 'Privacy, Terms & Support', permission: 'apps.read' },
+    ],
+  },
   {
     id: 'overview',
     code: 'A',
@@ -321,6 +347,8 @@ export function resolveBreadcrumb(viewId: string): { moduleLabel: string; pageLa
 }
 
 export const MODULE_ICON_BY_KEY: Record<string, LucideIcon> = {
+  zytrocore: Gamepad2,
+  events: Calendar,
   overview: LayoutDashboard,
   apps: Boxes,
   users: Users,

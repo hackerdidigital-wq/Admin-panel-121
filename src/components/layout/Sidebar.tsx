@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen, ShieldCheck, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react';
 import { SIDEBAR_MODULES } from '../../config/navigation';
 import { useAuth } from '../../contexts/AuthContext';
+import { ZytrocoreLogo } from '../common/ZytrocoreLogo';
 
 interface SidebarProps {
   activeView: string;
@@ -21,7 +22,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectView,
 }) => {
   const { hasPerm } = useAuth();
-  const [expandedModules, setExpandedModules] = useState<string[]>(['overview', 'apps']);
+  const [expandedModules, setExpandedModules] = useState<string[]>(['zytrocore', 'apps']);
 
   const toggleModule = (modId: string) => {
     setExpandedModules((prev) =>
@@ -39,11 +40,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="flex h-14 items-center justify-between border-b border-slate-200 px-3.5 dark:border-slate-800">
         {!collapsed && (
           <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
-              <ShieldCheck className="h-4 w-4" strokeWidth={2} />
-            </div>
+            <ZytrocoreLogo size={28} />
             <span className="truncate font-display text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              Aegis Console
+              Zytrocore Studio
             </span>
           </div>
         )}
