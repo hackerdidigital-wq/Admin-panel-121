@@ -5,6 +5,7 @@ import { DataTable, type TableColumn } from '../components/common/DataTable';
 import { useToast } from '../components/common/Toast';
 import { useAppScope } from '../contexts/AppScopeContext';
 import { useAuth } from '../contexts/AuthContext';
+import { FirebaseSecurityVaultPage } from '../components/settings/FirebaseSecurityVaultPage';
 
 export const SettingsPage: React.FC<{ subview: string }> = ({ subview }) => {
   const { adminUser, theme, setThemeMode, hasPerm, refreshSession } = useAuth();
@@ -251,6 +252,10 @@ export const SettingsPage: React.FC<{ subview: string }> = ({ subview }) => {
         </div>
       </div>
     );
+  }
+
+  if (subview === 'settings-vault') {
+    return <FirebaseSecurityVaultPage />;
   }
 
   return (

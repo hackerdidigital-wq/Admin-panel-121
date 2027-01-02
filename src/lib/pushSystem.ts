@@ -493,6 +493,9 @@ export async function sendFcmV1WithAccessToken(params: {
   screen?: string;
   level?: string;
   externalUrl?: string;
+  campaignId?: number | string;
+  notificationId?: number | string;
+  category?: string;
   isTest?: boolean;
   fetchFn?: typeof fetch;
 }): Promise<{
@@ -516,6 +519,9 @@ export async function sendFcmV1WithAccessToken(params: {
     screen: params.screen,
     level: params.level,
     externalUrl: params.externalUrl,
+    campaignId: params.campaignId,
+    notificationId: params.notificationId,
+    category: params.category,
     payloadMode: 'notification_and_data',
     isTest: params.isTest,
   });
@@ -573,6 +579,9 @@ export async function sendFcmBatchToDevices(params: {
   screen?: string;
   level?: string;
   externalUrl?: string;
+  campaignId?: number | string;
+  notificationId?: number | string;
+  category?: string;
   isTest?: boolean;
   devices: PushBatchDeviceTarget[];
   maxAttempts?: number;
@@ -679,6 +688,9 @@ export async function sendFcmBatchToDevices(params: {
           screen: params.screen,
           level: params.level,
           externalUrl: params.externalUrl,
+          campaignId: params.campaignId,
+          notificationId: params.notificationId,
+          category: params.category,
           isTest: params.isTest,
           fetchFn: fetchImpl,
         });

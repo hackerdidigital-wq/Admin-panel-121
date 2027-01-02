@@ -11,6 +11,7 @@ export const CANDY_PUSH_CHANNEL_IDS = [
 export const CANDY_NAVIGATION_SCREENS = [
   'notifications',
   'daily_rewards',
+  'events',
   'levels',
   'settings',
   'home',
@@ -30,6 +31,7 @@ export interface StoredPushFcmConfig {
 
 export interface StoredPushDeviceToken {
   token: string;
+  tokenHash?: string;
   tokenPreview?: string;
   externalUserId?: string;
   platform?: string;
@@ -71,6 +73,7 @@ export interface PushDispatchInput {
   payloadMode?: PushPayloadMode;
   alsoPublishAnnouncement?: boolean;
   isTest?: boolean;
+  warnings?: string[];
 }
 
 export interface FcmSendResult {
@@ -183,13 +186,20 @@ export function validateOptionalScreen(
 
 export function validateOptionalLevel(
   raw: unknown
-): { ok: true; value: string } | { ok: false; error: string } {
+): { ok: true; value: string; warning?: string } | { ok: false; error: string } {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     return { ok: true, value: '' };
   }
   const n = Number(String(raw).trim());
-  if (!Number.isInteger(n) || n < 1 || n > 30) {
-    return { ok: false, error: 'Level must be a whole number between 1 and 30.' };
+  if (!Number.isInteger(n) || n < 1 || n > 200) {
+    return { ok: false, error: 'Level must be a whole number between 1 and 200.' };
+  }
+  if (n > 30) {
+    return {
+      ok: true,
+      value: String(n),
+      warning: `Level ${n} exceeds the v1.2.0 APK level cap (30 levels). Confirm the live APK supports 200 levels before sending broadly.`,
+    };
   }
   return { ok: true, value: String(n) };
 }
@@ -350,6 +360,10 @@ export function parseAndValidateServiceAccountJson(
 
 export function extractStoredPushFcmConfig(settingsJson: unknown): StoredPushFcmConfig | null {
   const settings = asRecord(settingsJson);
+  const vault = asRecord(settings.firebaseVault);
+  if (vault.status === 'disabled' || vault.status === 'revoked') {
+    return null;
+  }
   const raw = asRecord(settings.pushFcmConfig);
   const projectId = cleanStr(raw.projectId, 80).toLowerCase();
   const clientEmail = cleanStr(raw.clientEmail, 180);
@@ -381,6 +395,7 @@ export function extractRegisteredPushTokens(settingsJson: unknown): StoredPushDe
       const fcmTopic = sanitizeTopicName(r.fcmTopic ?? r.fcm_topic, '');
       return {
         token,
+        tokenHash: cleanStr(r.tokenHash, 64) || undefined,
         tokenPreview: cleanStr(r.tokenPreview, 48) || undefined,
         externalUserId: cleanStr(r.externalUserId, 120) || undefined,
         platform: cleanStr(r.platform, 30) || undefined,
@@ -405,8 +420,12 @@ export function withUpsertedPushDeviceToken(
   entry: StoredPushDeviceToken
 ): Record<string, unknown> {
   const current = { ...asRecord(settingsJson) };
-  const prevEntry = extractRegisteredPushTokens(current).find((item) => item.token === entry.token);
-  const existing = extractRegisteredPushTokens(current).filter((item) => item.token !== entry.token);
+  const allEntries = extractRegisteredPushTokens(current);
+  const matchesEntry = (item: StoredPushDeviceToken) =>
+    Boolean(entry.tokenHash && item.tokenHash && item.tokenHash === entry.tokenHash) ||
+    item.token === entry.token;
+  const prevEntry = allEntries.find(matchesEntry);
+  const existing = allEntries.filter((item) => !matchesEntry(item));
   const mergedTopics = Array.from(
     new Set([
       ...(entry.topics || []),
@@ -416,6 +435,7 @@ export function withUpsertedPushDeviceToken(
   ).slice(0, 12);
   const mergedEntry: StoredPushDeviceToken = {
     token: entry.token,
+    tokenHash: entry.tokenHash ?? prevEntry?.tokenHash,
     tokenPreview: entry.tokenPreview ?? prevEntry?.tokenPreview,
     externalUserId: entry.externalUserId ?? prevEntry?.externalUserId,
     platform: entry.platform ?? prevEntry?.platform,
@@ -481,6 +501,14 @@ export function redactPushSecretsFromSettingsJson(settingsJson: unknown): Record
       defaultTopic: publicCfg.defaultTopic,
       updatedAt: publicCfg.updatedAt,
     };
+  }
+  if ('firebaseVault' in current) {
+    const vault = { ...asRecord(current.firebaseVault) };
+    const hasBackup = Boolean(asRecord(asRecord(vault.previousCredentialBackup).pushFcmConfig).privateKey);
+    delete vault.encryptedFullCredential;
+    delete vault.previousCredentialBackup;
+    vault.hasPreviousBackup = hasBackup;
+    current.firebaseVault = vault;
   }
   return current;
 }
@@ -575,6 +603,11 @@ export function validatePushDispatchInput(
   const payloadMode: PushPayloadMode =
     rawMode === 'data_only' || rawMode === 'data-only' ? 'data_only' : 'notification_and_data';
 
+  const warnings: string[] = [];
+  if (levelCheck.warning) {
+    warnings.push(levelCheck.warning);
+  }
+
   return {
     ok: true,
     value: {
@@ -597,6 +630,7 @@ export function validatePushDispatchInput(
           raw.sync_to_announcements
       ),
       isTest: Boolean(raw.isTest ?? raw.is_test),
+      ...(warnings.length > 0 ? { warnings } : {}),
       resolvedTargetValue,
     },
   };
@@ -614,6 +648,9 @@ export function buildFcmV1MessagePayload(params: {
   screen?: string;
   level?: string;
   externalUrl?: string;
+  campaignId?: number | string;
+  notificationId?: number | string;
+  category?: string;
   payloadMode?: PushPayloadMode;
   isTest?: boolean;
 }): Record<string, unknown> {
@@ -628,6 +665,19 @@ export function buildFcmV1MessagePayload(params: {
     source: 'aegis_admin',
     is_test: params.isTest ? 'true' : 'false',
   };
+  if (params.campaignId !== undefined && params.campaignId !== null && String(params.campaignId).trim() !== '') {
+    data.campaign_id = String(params.campaignId).trim();
+  }
+  if (
+    params.notificationId !== undefined &&
+    params.notificationId !== null &&
+    String(params.notificationId).trim() !== ''
+  ) {
+    data.notification_id = String(params.notificationId).trim();
+  }
+  if (params.category) {
+    data.category = String(params.category).trim();
+  }
   if (params.imageUrl) {
     data.image_url = params.imageUrl;
   }
@@ -642,6 +692,7 @@ export function buildFcmV1MessagePayload(params: {
   }
   if (params.externalUrl) {
     data.url = params.externalUrl;
+    data.external_url = params.externalUrl;
   }
 
   const message: Record<string, unknown> =

@@ -309,6 +309,7 @@ export const SIDEBAR_MODULES: SidebarModule[] = [
       { id: 'settings-localization', label: 'Language & Timezone' },
       { id: 'settings-notifications', label: 'Notification Prefs', permission: 'settings.read' },
       { id: 'settings-security', label: 'Security Preferences', permission: 'settings.read' },
+      { id: 'settings-vault', label: 'Security Vault', permission: 'settings.read' },
       { id: 'settings-integrations', label: 'API & Integrations', permission: 'settings.read' },
       { id: 'settings-backup', label: 'Backup & Retention', permission: 'settings.read' },
       { id: 'settings-privacy', label: 'Privacy & Maintenance', permission: 'settings.read' },

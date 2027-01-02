@@ -121,7 +121,7 @@ export function applyCorsHeaders(
     headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-CSRF-Token, X-Requested-With'
+      'Content-Type, Authorization, X-CSRF-Token, X-Requested-With, X-Vault-Reauth-Token'
     );
   }
   return new Response(response.body, {
@@ -137,7 +137,7 @@ export function applySdkCorsHeaders(response: Response): Response {
   headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   headers.set(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-App-Id, X-Package-Name, X-Aegis-Namespace, X-App-Version-Code, X-App-Version-Name, X-API-Key, X-CSRF-Token, X-Aegis-Signature, X-Requested-With, Accept, Cache-Control, Pragma'
+    'Content-Type, Authorization, X-App-Id, X-Package-Name, X-Aegis-Namespace, X-App-Version-Code, X-App-Version-Name, X-API-Key, X-User-Token, X-CSRF-Token, X-Aegis-Signature, X-Requested-With, Accept, Cache-Control, Pragma'
   );
   headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
   headers.set('Pragma', 'no-cache');

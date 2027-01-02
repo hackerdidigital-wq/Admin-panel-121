@@ -31,6 +31,7 @@ import {
   sanitizeTopicName,
   withUpsertedPushDeviceToken,
 } from '../../lib/pushNotifications.ts';
+import { isSdkUserTokenFormat, verifySdkUserToken } from '../../lib/offerAuth.ts';
 import { encryptPushSecret } from '../../lib/pushCrypto.ts';
 import { hashFcmToken, maskFcmToken } from '../../lib/pushSystem.ts';
 import {
@@ -91,6 +92,7 @@ import type { WorkerContext } from '../types.ts';
 import {
   authenticateSdkRequest,
   dispatchWebhooksForEvent,
+  ensureAppOfferClaimSecret,
   VALID_PLATFORMS,
 } from './multiAppAndSdk.ts';
 
@@ -560,9 +562,11 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         180
       );
 
-    const authHeader = ctx.request.headers.get('authorization') || '';
+    const authHeader = (ctx.request.headers.get('authorization') || '').trim();
+    const bearerCandidate = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const hasApiKey = Boolean(
-      (ctx.request.headers.get('x-api-key') || '').trim() || authHeader.startsWith('Bearer ')
+      (ctx.request.headers.get('x-api-key') || '').trim() ||
+        (bearerCandidate && !isSdkUserTokenFormat(bearerCandidate))
     );
     const hasAppId = Boolean((ctx.request.headers.get('x-app-id') || q.appId || '').trim());
 
@@ -858,15 +862,48 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
         body.externalUserId ??
         body.user_id ??
         body.device_id ??
+        payloadObj.external_user_id ??
+        payloadObj.user_id ??
         payloadObj.device_id ??
         '',
       120
     );
+    const headerUserToken = (ctx.request.headers.get('x-user-token') || '').trim();
+    const candidateUserToken =
+      headerUserToken || (isSdkUserTokenFormat(bearerCandidate) ? bearerCandidate : '');
+
+    // Only persist player/device identity when verified by a valid HMAC player token.
+    // Legacy APKs omitting X-User-Token can still send anonymous heartbeats cleanly.
+    let verifiedExternalUserId = '';
+    if (extUserId && candidateUserToken) {
+      const { secret: offerSecret } = await ensureAppOfferClaimSecret(ctx, app);
+      const validUserTok = await verifySdkUserToken(
+        offerSecret,
+        app.id,
+        extUserId,
+        candidateUserToken
+      );
+      if (!validUserTok) {
+        return errorResponse(401, 'Invalid player user token for external_user_id.', {
+          code: 'INVALID_USER_TOKEN',
+        });
+      }
+      verifiedExternalUserId = extUserId;
+    }
 
     const sanitizedMetadata: Record<string, unknown> = {};
     for (const [mk, mv] of Object.entries(metadataObj).slice(0, 30)) {
       const safeKey = mk.trim().slice(0, 64);
       if (!safeKey || safeKey === '__proto__' || safeKey === 'constructor' || safeKey === 'prototype') {
+        continue;
+      }
+      if (
+        !verifiedExternalUserId &&
+        (safeKey === 'external_user_id' ||
+          safeKey === 'externalUserId' ||
+          safeKey === 'user_id' ||
+          safeKey === 'device_id')
+      ) {
         continue;
       }
       if (typeof mv === 'boolean' || (typeof mv === 'number' && Number.isFinite(mv))) {
@@ -902,6 +939,12 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
     );
     const topManufacturer = sanitizeText(body.manufacturer ?? metadataObj.manufacturer, 60);
     const mergedPayload: Record<string, unknown> = { ...payloadObj };
+    if (!verifiedExternalUserId) {
+      delete mergedPayload.external_user_id;
+      delete mergedPayload.externalUserId;
+      delete mergedPayload.user_id;
+      delete mergedPayload.device_id;
+    }
     if (Object.keys(sanitizedMetadata).length > 0) {
       mergedPayload.metadata = sanitizedMetadata;
     }
@@ -982,8 +1025,9 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
       const storedHbToken = await encryptPushSecret(fcmToken, ctx.env);
       finalSettings = withUpsertedPushDeviceToken(finalSettings, {
         token: storedHbToken,
+        tokenHash: hbTokenHash,
         tokenPreview: hbTokenPreview,
-        externalUserId: extUserId || undefined,
+        externalUserId: verifiedExternalUserId || undefined,
         platform,
         appVersion: versionName || app.currentVersion,
         deviceModel: deviceInfo.device_model || undefined,
@@ -1010,7 +1054,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
           .set({
             tokenValue: storedHbToken,
             tokenPreview: hbTokenPreview,
-            externalUserId: extUserId || existingHbDev[0].externalUserId,
+            externalUserId: verifiedExternalUserId || existingHbDev[0].externalUserId,
             platform: platform || existingHbDev[0].platform,
             appVersion: versionName || existingHbDev[0].appVersion,
             versionCode: hbVersionCode > 0 ? hbVersionCode : existingHbDev[0].versionCode,
@@ -1035,7 +1079,7 @@ export function registerPackageSyncRoutes(router: WorkerRouter): void {
             tokenHash: hbTokenHash,
             tokenValue: storedHbToken,
             tokenPreview: hbTokenPreview,
-            externalUserId: extUserId || '',
+            externalUserId: verifiedExternalUserId || '',
             platform: platform || 'android',
             appVersion: versionName || app.currentVersion || '',
             versionCode: hbVersionCode > 0 ? hbVersionCode : 0,

@@ -473,15 +473,39 @@ test('Candy Mind Match FCM payload validation supports channel_id, screen, level
   });
   assert.equal(longBody.ok, false);
 
-  // Invalid level (<1 or >30) and invalid external URL are rejected
+  // Invalid level (<1 or >200) is rejected; Royal 200 levels (31..200) pass with warning
   const badLevel = validatePushDispatchInput({
     title: 'Play Level',
-    body: 'Jump straight into level 31',
+    body: 'Jump straight into level 201',
     screen: 'play',
-    level: '31',
+    level: '201',
     targetType: 'all_users',
   });
   assert.equal(badLevel.ok, false);
+
+  const royalLevel = validatePushDispatchInput({
+    title: 'Royal 200 Challenge',
+    body: 'Try level 120 right now!',
+    screen: 'play',
+    level: '120',
+    targetType: 'all_users',
+  });
+  assert.equal(royalLevel.ok, true);
+  if (royalLevel.ok) {
+    assert.equal(royalLevel.value.level, '120');
+    assert.ok(royalLevel.value.warnings?.some((w) => w.includes('30')));
+  }
+
+  const eventsScreen = validatePushDispatchInput({
+    title: 'Festival Live',
+    body: 'Open Events & Festivals now.',
+    screen: 'events',
+    targetType: 'all_users',
+  });
+  assert.equal(eventsScreen.ok, true);
+  if (eventsScreen.ok) {
+    assert.equal(eventsScreen.value.screen, 'events');
+  }
 
   const badExtUrl = validatePushDispatchInput({
     title: 'External Promo',

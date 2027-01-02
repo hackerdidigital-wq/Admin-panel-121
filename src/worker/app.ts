@@ -19,6 +19,7 @@ import { registerAuthAndDashboardRoutes } from './routes/authAndDashboard.ts';
 import { registerCommerceAndAppRoutes } from './routes/commerceAndApp.ts';
 import { registerContentAndCommsRoutes } from './routes/contentAndComms.ts';
 import { registerDevDbFilesAiRoutes } from './routes/devDbFilesAi.ts';
+import { registerFirebaseVaultRoutes } from './routes/firebaseVault.ts';
 import { registerMultiAppAndSdkRoutes } from './routes/multiAppAndSdk.ts';
 import { registerOpsAndSecurityRoutes } from './routes/opsAndSecurity.ts';
 import { registerPackageSyncRoutes } from './routes/packageSync.ts';
@@ -43,6 +44,7 @@ function createRouter(): WorkerRouter {
   registerProductsAndSyncRoutes(router);
   registerPushNotificationRoutes(router);
   registerPushSystemRoutes(router);
+  registerFirebaseVaultRoutes(router);
   registerAppMasterControlRoutes(router);
   registerSourceAnalyzerRoutes(router);
   registerZytrocoreStudioRoutes(router);

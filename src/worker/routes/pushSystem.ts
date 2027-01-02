@@ -148,17 +148,20 @@ async function resolveTargetApp(db: AegisDatabase, explicitAppId?: number | null
 
 async function resolveSdkApp(
   ctx: WorkerContext,
-  rawPkgHint: string
+  rawPkgHint: string,
+  requiredScope: 'events:write' | 'config:read' = 'events:write'
 ): Promise<{ ok: true; app: typeof connectedApps.$inferSelect } | { ok: false; response: Response }> {
-  const authHeader = ctx.request.headers.get('authorization') || '';
+  const authHeader = (ctx.request.headers.get('authorization') || '').trim();
+  const bearerCandidate = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const hasApiKey = Boolean(
-    (ctx.request.headers.get('x-api-key') || '').trim() || authHeader.startsWith('Bearer ')
+    (ctx.request.headers.get('x-api-key') || '').trim() ||
+      (bearerCandidate && !isSdkUserTokenFormat(bearerCandidate))
   );
   const q = queryRecord(ctx);
   const hasAppId = Boolean((ctx.request.headers.get('x-app-id') || q.appId || '').trim());
 
   if (hasApiKey || hasAppId) {
-    return authenticateSdkRequest(ctx, 'events:write', rawPkgHint);
+    return authenticateSdkRequest(ctx, requiredScope, rawPkgHint);
   }
 
   const pkgCandidate = sanitizeText(
@@ -532,6 +535,9 @@ export async function executePushCampaign(
       screen: campaign.screen || undefined,
       level: campaign.level || undefined,
       externalUrl: campaign.externalUrl || undefined,
+      campaignId: campaign.id,
+      notificationId: inAppNotificationId ?? undefined,
+      category: campaign.category || 'announcement',
       fetchFn,
     });
 
@@ -725,6 +731,9 @@ export async function executePushCampaign(
       screen: campaign.screen || undefined,
       level: campaign.level || undefined,
       externalUrl: campaign.externalUrl || undefined,
+      campaignId: campaign.id,
+      notificationId: inAppNotificationId ?? undefined,
+      category: campaign.category || 'announcement',
       isTest: campaign.targetMode === 'admin_test',
       devices: eligibleBatch.map((d) => ({
         id: d.id,
@@ -1866,6 +1875,39 @@ export function registerPushSystemRoutes(router: WorkerRouter): void {
       .set({ status: 'unregistered', updatedAt: new Date() })
       .where(and(eq(pushDevices.appId, resolved.app.id), eq(pushDevices.tokenHash, tokenHash)));
 
+    // Keep legacy connectedApps.settingsJson.pushDeviceTokens synchronized on unregister
+    const legacyTokens = extractRegisteredPushTokens(resolved.app.settingsJson);
+    if (legacyTokens.length > 0) {
+      const remainingLegacyTokens: typeof legacyTokens = [];
+      let removedLegacyCount = 0;
+      for (const entry of legacyTokens) {
+        let matches =
+          Boolean(entry.tokenHash && entry.tokenHash === tokenHash) || entry.token === token;
+        if (!matches) {
+          const decrypted = await decryptPushSecret(entry.token, ctx.env);
+          if (decrypted.ok && decrypted.value) {
+            const entryHash = await hashFcmToken(decrypted.value);
+            matches = entryHash === tokenHash;
+          }
+        }
+        if (matches) {
+          removedLegacyCount++;
+        } else {
+          remainingLegacyTokens.push(entry);
+        }
+      }
+      if (removedLegacyCount > 0) {
+        const nextSettings = {
+          ...asObj(resolved.app.settingsJson),
+          pushDeviceTokens: remainingLegacyTokens,
+        };
+        await ctx.db
+          .update(connectedApps)
+          .set({ settingsJson: nextSettings, updatedAt: new Date() })
+          .where(eq(connectedApps.id, resolved.app.id));
+      }
+    }
+
     return noStoreJson({ ok: true, unregistered: true, token_preview: maskFcmToken(token) });
   });
 
@@ -1936,7 +1978,11 @@ export function registerPushSystemRoutes(router: WorkerRouter): void {
   // 15. Synced In-Game Notification Inbox (verified player identity for read state; anonymous public read for legacy APKs)
   router.get('/api/v1/sdk/inbox', async (ctx: WorkerContext) => {
     const q = queryRecord(ctx);
-    const resolved = await resolveSdkApp(ctx, String(q.package_name || q.packageName || ''));
+    const resolved = await resolveSdkApp(
+      ctx,
+      String(q.package_name || q.packageName || ''),
+      'config:read'
+    );
     if (!resolved.ok) return resolved.response;
 
     const requestedUserId = sanitizeText(String(q.user_id ?? q.external_user_id ?? ''), 120);

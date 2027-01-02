@@ -49,7 +49,7 @@ async function apiCall(
   return handleApiRequest(new Request(`http://localhost:3000${path}`, { method, headers, body }), env);
 }
 
-async function generateTestServiceAccountJson(projectId = 'candy-mind-match-test') {
+async function generateTestServiceAccountJson(projectId = 'psychic-advantage-nsmzh') {
   const kp = await crypto.subtle.generateKey(
     {
       name: 'RSASSA-PKCS1-v1_5',
@@ -115,7 +115,7 @@ function createMockFcmFetch(behavior?: {
         );
       }
       return new Response(
-        JSON.stringify({ name: `projects/candy-mind-match-test/messages/msg_${fcmCalls}` }),
+        JSON.stringify({ name: `projects/psychic-advantage-nsmzh/messages/msg_${fcmCalls}` }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
@@ -1168,6 +1168,356 @@ test('Security hardening: AES-256-GCM envelope encryption at rest and zero-downt
       ((await postRotateSend.json()) as { campaign: { acceptedCount: number } }).campaign.acceptedCount,
       2
     );
+  } finally {
+    globalThis.fetch = realFetch;
+    close();
+  }
+});
+
+test('Royal 200 FCM compatibility fixes: Bearer user token, CORS, inbox config:read scope, heartbeat identity, FCM data fields, unregister sync, and project_id cross-check', async () => {
+  const encKey = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  const { env, close } = createTestEnv({ PUSH_ENCRYPTION_KEY: encKey });
+  const realFetch = globalThis.fetch;
+
+  try {
+    // 1. Bootstrap Super Admin & Candy Mind Match app
+    const setupRes = await apiCall(env, 'POST', '/api/auth/setup', {
+      body: { password: 'Strong!Password2027' },
+    });
+    assert.equal(setupRes.status, 201);
+    const cookie = extractCookieValue(setupRes);
+
+    const createAppRes = await apiCall(env, 'POST', '/api/apps', {
+      cookie,
+      body: {
+        name: 'Candy Mind Match',
+        packageName: 'com.cyberking.candymindmatch',
+        platform: 'android',
+      },
+    });
+    assert.equal(createAppRes.status, 201);
+    const appData = (await createAppRes.json()) as { app: { id: number; appUid: string } };
+    const appId = appData.app.id;
+    const appUid = appData.app.appUid;
+
+    // 2. Fix #2: CORS preflight allows X-User-Token
+    const corsRes = await handleApiRequest(
+      new Request('http://localhost:3000/api/v1/sdk/inbox', {
+        method: 'OPTIONS',
+        headers: {
+          host: 'localhost:3000',
+          origin: 'https://game.example.com',
+          'access-control-request-method': 'GET',
+          'access-control-request-headers': 'X-User-Token, X-API-Key',
+        },
+      }),
+      env
+    );
+    assert.ok(corsRes.status === 200 || corsRes.status === 204);
+    const allowHeaders = corsRes.headers.get('access-control-allow-headers') || '';
+    assert.ok(allowHeaders.includes('X-User-Token'), `Missing X-User-Token in ${allowHeaders}`);
+
+    // 3. Issue a full key for syncing a real player token, plus a read-only config:read key
+    const fullKeyRes = await apiCall(env, 'POST', `/api/apps/${appId}/keys`, {
+      cookie,
+      body: { name: 'Full Key', scopes: ['config:read', 'events:write', 'users:write'] },
+    });
+    assert.equal(fullKeyRes.status, 201);
+    const fullApiKey = ((await fullKeyRes.json()) as { apiKey: string }).apiKey;
+
+    const readOnlyKeyRes = await apiCall(env, 'POST', `/api/apps/${appId}/keys`, {
+      cookie,
+      body: { name: 'Inbox Read Only', scopes: ['config:read'] },
+    });
+    assert.equal(readOnlyKeyRes.status, 201);
+    const readOnlyApiKey = ((await readOnlyKeyRes.json()) as { apiKey: string }).apiKey;
+
+    const syncRes = await apiCall(env, 'POST', '/api/v1/sdk/users/sync', {
+      headers: { 'x-api-key': fullApiKey, 'x-app-id': appUid },
+      body: { externalUserId: 'royal_player_1', appVersion: '2.1.0-royal-200' },
+    });
+    assert.equal(syncRes.status, 201);
+    const playerToken = ((await syncRes.json()) as { user_token: string }).user_token;
+    assert.ok(playerToken.startsWith('aegis_ut_'));
+
+    // 4. Fix #8: Firebase Service Account project_id cross-check
+    const saProjectA = await generateTestServiceAccountJson('psychic-advantage-nsmzh');
+    const saProjectB = await generateTestServiceAccountJson('candy-mind-match');
+
+    // Explicit mismatch between body.firebaseProjectId and Service Account JSON -> 400
+    const explicitMismatch = await apiCall(env, 'PUT', `/api/apps/${appId}/push/config`, {
+      cookie,
+      body: {
+        serviceAccountJson: JSON.stringify(saProjectB),
+        firebaseProjectId: 'psychic-advantage-nsmzh',
+      },
+    });
+    assert.equal(explicitMismatch.status, 400);
+    assert.equal(
+      ((await explicitMismatch.json()) as { code?: string }).code,
+      'FIREBASE_PROJECT_ID_MISMATCH'
+    );
+
+    // Save Project A cleanly
+    const saveA = await apiCall(env, 'PUT', `/api/apps/${appId}/push/config`, {
+      cookie,
+      body: {
+        serviceAccountJson: JSON.stringify(saProjectA),
+        firebaseProjectId: 'psychic-advantage-nsmzh',
+        defaultTopic: 'all_users',
+      },
+    });
+    assert.equal(saveA.status, 200);
+
+    // Uploading Project B over configured Project A without override -> 409
+    const replaceConflict = await apiCall(env, 'PUT', `/api/apps/${appId}/push/config`, {
+      cookie,
+      body: { serviceAccountJson: JSON.stringify(saProjectB) },
+    });
+    assert.equal(replaceConflict.status, 409);
+    assert.equal(
+      ((await replaceConflict.json()) as { code?: string }).code,
+      'FIREBASE_PROJECT_ID_MISMATCH'
+    );
+
+    // Metadata-only projectId mismatch against stored Service Account -> 400
+    const metaMismatch = await apiCall(env, 'PUT', `/api/apps/${appId}/push/config`, {
+      cookie,
+      body: { firebaseProjectId: 'candy-mind-match' },
+    });
+    assert.equal(metaMismatch.status, 400);
+
+    // Explicit override with allowProjectIdOverride: true -> 200 + warning + audit log flag
+    const overrideRes = await apiCall(env, 'PUT', `/api/apps/${appId}/push/config`, {
+      cookie,
+      body: {
+        serviceAccountJson: JSON.stringify(saProjectB),
+        allowProjectIdOverride: true,
+      },
+    });
+    assert.equal(overrideRes.status, 200);
+    const overrideJson = (await overrideRes.json()) as {
+      warnings?: string[];
+      config: { projectId: string };
+    };
+    assert.equal(overrideJson.config.projectId, 'candy-mind-match');
+    assert.ok((overrideJson.warnings?.length ?? 0) > 0);
+
+    const db = createDb(env.DB!);
+    const auditRows = await db.select().from(auditLogs);
+    const overrideAudit = auditRows.find((r) => r.action === 'app.push_config_updated' && JSON.stringify(r.details).includes('projectIdOverride'));
+    assert.ok(overrideAudit, 'Expected audit log entry recording projectIdOverride');
+
+    // 5. Fix #1: Authorization: Bearer aegis_ut_... accepted as player token (NOT API key) on push/register
+    const tokBearer = 'fcm_BEARER_PLAYER_TOKEN_TEST_0000000000001';
+    const regBearerRes = await apiCall(env, 'POST', '/api/v1/sdk/push/register', {
+      headers: { Authorization: `Bearer ${playerToken}` },
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        fcm_token: tokBearer,
+        external_user_id: 'royal_player_1',
+        notifications_granted: true,
+        platform: 'android',
+      },
+    });
+    assert.equal(regBearerRes.status, 200);
+
+    const devAfterBearer = (
+      await db
+        .select()
+        .from(pushDevices)
+        .where(eq(pushDevices.tokenHash, await hashFcmToken(tokBearer)))
+    )[0];
+    assert.equal(devAfterBearer?.externalUserId, 'royal_player_1');
+
+    // 6. Fix #4: Heartbeat unverified external_user_id / device_id NOT saved; invalid token -> 401; Bearer player token -> bound
+    const tokHbUnverified = 'fcm_HEARTBEAT_UNVERIFIED_ID_0000000000002';
+    const hbUnverified = await apiCall(env, 'POST', '/api/v1/sdk/heartbeat', {
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        fcm_token: tokHbUnverified,
+        external_user_id: 'spoofed_user_hb',
+        device_id: 'spoofed_device_hb',
+        metadata: { external_user_id: 'spoofed_meta_user', device_id: 'spoofed_meta_dev', level: 12 },
+      },
+    });
+    assert.equal(hbUnverified.status, 200);
+
+    const devUnverified = (
+      await db
+        .select()
+        .from(pushDevices)
+        .where(eq(pushDevices.tokenHash, await hashFcmToken(tokHbUnverified)))
+    )[0];
+    assert.equal(devUnverified?.externalUserId, '');
+
+    const hbRows = await db.select().from(appHeartbeats).where(eq(appHeartbeats.appId, appId));
+    assert.ok(!JSON.stringify(hbRows).includes('spoofed_user_hb'));
+    assert.ok(!JSON.stringify(hbRows).includes('spoofed_device_hb'));
+    assert.ok(!JSON.stringify(hbRows).includes('spoofed_meta_user'));
+
+    const hbBadTok = await apiCall(env, 'POST', '/api/v1/sdk/heartbeat', {
+      headers: { 'x-user-token': 'aegis_ut_invalid_0000' },
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        fcm_token: tokHbUnverified,
+        external_user_id: 'royal_player_1',
+      },
+    });
+    assert.equal(hbBadTok.status, 401);
+
+    const hbVerified = await apiCall(env, 'POST', '/api/v1/sdk/heartbeat', {
+      headers: { Authorization: `Bearer ${playerToken}` },
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        fcm_token: tokHbUnverified,
+        external_user_id: 'royal_player_1',
+      },
+    });
+    assert.equal(hbVerified.status, 200);
+    const devVerified = (
+      await db
+        .select()
+        .from(pushDevices)
+        .where(eq(pushDevices.tokenHash, await hashFcmToken(tokHbUnverified)))
+    )[0];
+    assert.equal(devVerified?.externalUserId, 'royal_player_1');
+
+    // 7. Fix #5 & #7: Campaign FCM payload carries campaign_id, notification_id, category, external_url, url, screen=events, level=120
+    const capturedFcmBodies: Array<{ message: { data: Record<string, string> } }> = [];
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('oauth2.googleapis.com/token')) {
+        return new Response(
+          JSON.stringify({ access_token: 'mock-oauth-compat', expires_in: 3600 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('fcm.googleapis.com/v1/projects/')) {
+        const parsed = JSON.parse(String(init?.body || '{}')) as { message: { data: Record<string, string> } };
+        capturedFcmBodies.push(parsed);
+        return new Response(
+          JSON.stringify({ name: `projects/candy-mind-match/messages/${capturedFcmBodies.length}` }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return realFetch(input, init);
+    };
+
+    const campRes = await apiCall(env, 'POST', '/api/studio/push/campaigns', {
+      cookie,
+      body: {
+        appId,
+        action: 'send_now',
+        title: 'Royal 200 Event Live',
+        body: 'Play level 120 in the new event!',
+        category: 'event',
+        screen: 'events',
+        level: 120,
+        deepLink: 'candymindmatch://events',
+        externalUrl: 'https://cyberking.example.com/events/royal-200',
+        imageUrl: 'https://cyberking.example.com/banner.png',
+        sendPush: true,
+        sendInApp: true,
+        targetMode: 'all_eligible',
+      },
+    });
+    assert.equal(campRes.status, 201);
+    const campJson = (await campRes.json()) as {
+      campaign: { id: number; inAppNotificationId: number | null };
+      warnings?: string[];
+    };
+    assert.ok(campJson.campaign.inAppNotificationId);
+    assert.ok((campJson.warnings?.length ?? 0) > 0);
+    assert.ok(capturedFcmBodies.length >= 1);
+
+    const fcmData = capturedFcmBodies[0].message.data;
+    assert.equal(fcmData.campaign_id, String(campJson.campaign.id));
+    assert.equal(fcmData.notification_id, String(campJson.campaign.inAppNotificationId));
+    assert.equal(fcmData.category, 'event');
+    assert.equal(fcmData.external_url, 'https://cyberking.example.com/events/royal-200');
+    assert.equal(fcmData.url, 'https://cyberking.example.com/events/royal-200');
+    assert.equal(fcmData.screen, 'events');
+    assert.equal(fcmData.level, '120');
+    assert.equal(fcmData.deep_link, 'candymindmatch://events');
+    assert.equal(fcmData.image_url, 'https://cyberking.example.com/banner.png');
+
+    // 8. Fix #3: Read-only config:read API key succeeds on GET inbox; POST inbox/read still requires events:write (403)
+    const roInboxRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/inbox?package_name=com.cyberking.candymindmatch',
+      { headers: { 'x-api-key': readOnlyApiKey, 'x-app-id': appUid } }
+    );
+    assert.equal(roInboxRes.status, 200);
+    const roInboxJson = (await roInboxRes.json()) as { items: Array<{ id: number }> };
+    assert.ok(roInboxJson.items.length >= 1);
+
+    const roMarkReadRes = await apiCall(env, 'POST', '/api/v1/sdk/inbox/read', {
+      headers: {
+        'x-api-key': readOnlyApiKey,
+        'x-app-id': appUid,
+        'x-user-token': playerToken,
+      },
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        user_id: 'royal_player_1',
+        notification_id: roInboxJson.items[0].id,
+      },
+    });
+    assert.equal(roMarkReadRes.status, 403);
+
+    // Bearer player token (no API key) works on GET inbox and POST inbox/read
+    const bearerInboxRes = await apiCall(
+      env,
+      'GET',
+      '/api/v1/sdk/inbox?package_name=com.cyberking.candymindmatch&user_id=royal_player_1',
+      { headers: { Authorization: `Bearer ${playerToken}` } }
+    );
+    assert.equal(bearerInboxRes.status, 200);
+    assert.equal(
+      ((await bearerInboxRes.json()) as { auth_mode: string }).auth_mode,
+      'verified_player'
+    );
+
+    const bearerReadRes = await apiCall(env, 'POST', '/api/v1/sdk/inbox/read', {
+      headers: { Authorization: `Bearer ${playerToken}` },
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        user_id: 'royal_player_1',
+        notification_id: roInboxJson.items[0].id,
+      },
+    });
+    assert.equal(bearerReadRes.status, 200);
+
+    // 9. Fix #6: Unregister removes matching encrypted token from legacy settingsJson.pushDeviceTokens too
+    const appBeforeUnreg = (await db.select().from(connectedApps).where(eq(connectedApps.id, appId)))[0];
+    const legacyBefore = (
+      (appBeforeUnreg.settingsJson as { pushDeviceTokens?: Array<{ token: string }> }).pushDeviceTokens || []
+    );
+    assert.equal(legacyBefore.length, 2);
+
+    const unregRes = await apiCall(env, 'POST', '/api/v1/sdk/push/unregister', {
+      body: {
+        package_name: 'com.cyberking.candymindmatch',
+        fcm_token: tokBearer,
+      },
+    });
+    assert.equal(unregRes.status, 200);
+
+    const devAfterUnreg = (
+      await db
+        .select()
+        .from(pushDevices)
+        .where(eq(pushDevices.tokenHash, await hashFcmToken(tokBearer)))
+    )[0];
+    assert.equal(devAfterUnreg?.status, 'unregistered');
+
+    const appAfterUnreg = (await db.select().from(connectedApps).where(eq(connectedApps.id, appId)))[0];
+    const legacyAfter = (
+      (appAfterUnreg.settingsJson as { pushDeviceTokens?: Array<{ token: string }> }).pushDeviceTokens || []
+    );
+    assert.equal(legacyAfter.length, 1);
   } finally {
     globalThis.fetch = realFetch;
     close();

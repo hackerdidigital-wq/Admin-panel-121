@@ -1,7 +1,8 @@
 export class ApiError extends Error {
   constructor(
     public readonly status: number,
-    message: string
+    message: string,
+    public readonly data?: Record<string, unknown>
   ) {
     super(message);
     this.name = 'ApiError';
@@ -67,13 +68,15 @@ export async function apiRequest<T = unknown>(
     const contentType = response.headers.get('content-type') || '';
     if (!response.ok) {
       let message = `Request failed (${response.status})`;
+      let errorData: Record<string, unknown> | undefined;
       if (contentType.includes('application/json')) {
-        const payload = (await response.json()) as { error?: string };
+        const payload = (await response.json()) as Record<string, unknown> & { error?: string };
+        errorData = payload;
         if (payload?.error) message = payload.error;
       } else if (response.status === 403) {
         message = 'Forbidden (403): Origin or CSRF verification failed. Reload the page and retry.';
       }
-      throw new ApiError(response.status, message);
+      throw new ApiError(response.status, message, errorData);
     }
 
     if (contentType.includes('application/json')) {

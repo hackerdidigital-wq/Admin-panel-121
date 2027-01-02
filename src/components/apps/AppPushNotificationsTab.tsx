@@ -13,6 +13,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { CopyButton } from '../common/CopyButton';
 import { useToast } from '../common/Toast';
 import { apiRequest } from '../../lib/api';
 
@@ -100,6 +101,7 @@ const SCREEN_OPTIONS = [
   { value: '', label: 'Default (App Launch / None)' },
   { value: 'notifications', label: 'notifications — Notifications Inbox' },
   { value: 'daily_rewards', label: 'daily_rewards — Daily Rewards' },
+  { value: 'events', label: 'events — Events & Festivals' },
   { value: 'levels', label: 'levels — Level Select' },
   { value: 'play', label: 'play — Direct Level Gameplay' },
   { value: 'settings', label: 'settings — Settings Screen' },
@@ -451,16 +453,21 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            App-scoped push dispatch for <span className="font-semibold text-slate-700 dark:text-slate-300">{appName}</span>{' '}
-            (<span className="font-mono">{packageName}</span>).
+          <p className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <span>
+              App-scoped push dispatch for{' '}
+              <span className="font-semibold text-slate-700 dark:text-slate-300">{appName}</span>{' '}
+              (<span className="font-mono">{packageName}</span>)
+            </span>
+            <CopyButton value={packageName} label="Package Name" variant="icon" />
             {config?.firebaseProjectId ? (
-              <>
-                {' '}Linked Firebase Project:{' '}
+              <span className="inline-flex items-center gap-1">
+                · Project:{' '}
                 <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
                   {config.firebaseProjectId}
                 </span>
-              </>
+                <CopyButton value={config.firebaseProjectId} label="Project ID" variant="icon" />
+              </span>
             ) : null}
           </p>
         </div>
@@ -652,18 +659,23 @@ export const AppPushNotificationsTab: React.FC<AppPushNotificationsTabProps> = (
                 {screen === 'play' ? (
                   <div className="space-y-1">
                     <label htmlFor="push-level" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                      Target Level (<code>data.level</code>, 1–30)
+                      Target Level (<code>data.level</code>, 1–200)
                     </label>
                     <input
                       id="push-level"
                       type="number"
                       min={1}
-                      max={30}
+                      max={200}
                       value={level}
                       onChange={(e) => handleLevelChange(e.target.value)}
-                      placeholder="1 to 30"
+                      placeholder="1 to 200"
                       className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
+                    {Number(level) > 30 && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                        Exceeds v1.2.0 APK level cap (30). Confirm live APK supports 200 levels.
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-1">

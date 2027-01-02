@@ -15,6 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { CopyButton } from '../common/CopyButton';
 import { useToast } from '../common/Toast';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../lib/api';
@@ -578,6 +579,35 @@ export const StudioPushPanel: React.FC<StudioPushPanelProps> = ({ appId, onNavig
         </div>
       )}
 
+      {/* Safe Copy & Centralized Vault Bar */}
+      {summary && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
+            <span className="flex items-center gap-1">
+              <span className="text-slate-500">Package:</span>
+              <code className="font-mono font-medium">{summary.app.packageName}</code>
+              <CopyButton value={summary.app.packageName} label="Package Name" variant="icon" />
+            </span>
+            {summary.credentials.projectId && (
+              <span className="flex items-center gap-1">
+                <span className="text-slate-500">Project:</span>
+                <code className="font-mono font-medium">{summary.credentials.projectId}</code>
+                <CopyButton value={summary.credentials.projectId} label="Project ID" variant="icon" />
+              </span>
+            )}
+          </div>
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('settings-vault')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Manage in Security Vault
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Honest Eligibility Strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
@@ -797,6 +827,7 @@ export const StudioPushPanel: React.FC<StudioPushPanelProps> = ({ appId, onNavig
                   <option value="home">Home</option>
                   <option value="notifications">Notification Inbox</option>
                   <option value="daily_rewards">Daily Rewards</option>
+                  <option value="events">Events &amp; Festivals</option>
                   <option value="levels">Level Map</option>
                   <option value="play">Play Specific Level</option>
                   <option value="settings">Settings</option>

@@ -136,9 +136,11 @@ async function resolveSdkAppForPushRegister(
   ctx: WorkerContext,
   rawPkgHint: string
 ): Promise<{ ok: true; app: typeof connectedApps.$inferSelect } | { ok: false; response: Response }> {
-  const authHeader = ctx.request.headers.get('authorization') || '';
+  const authHeader = (ctx.request.headers.get('authorization') || '').trim();
+  const bearerCandidate = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const hasApiKey = Boolean(
-    (ctx.request.headers.get('x-api-key') || '').trim() || authHeader.startsWith('Bearer ')
+    (ctx.request.headers.get('x-api-key') || '').trim() ||
+      (bearerCandidate && !isSdkUserTokenFormat(bearerCandidate))
   );
   const q = queryRecord(ctx);
   const hasAppId = Boolean((ctx.request.headers.get('x-app-id') || q.appId || '').trim());
@@ -441,6 +443,7 @@ async function handleAdminPushSend(
     ok: result.ok,
     status: deliveryStatus,
     result,
+    ...(validated.value.warnings?.length ? { warnings: validated.value.warnings } : {}),
     announcementId: createdAnnouncementId,
     notification: createdNotifRows[0] ?? null,
     historyEntry: createdEventRows[0] ? formatPushEventRow(createdEventRows[0]) : null,
@@ -486,6 +489,8 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
       firebase_project_number?: string;
       firebaseAppId?: string;
       firebase_app_id?: string;
+      allowProjectIdOverride?: boolean;
+      allow_project_id_override?: boolean;
     }>(ctx.request);
 
     const currentSettings = { ...asObj(app.settingsJson) };
@@ -552,6 +557,12 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
     }
 
     const saInput = body.serviceAccountJson ?? body.service_account_json;
+    const allowProjectIdOverride = Boolean(
+      body.allowProjectIdOverride ?? body.allow_project_id_override
+    );
+    const configWarnings: string[] = [];
+    let projectIdOverrideUsed = false;
+    let previousConfiguredProjectId = '';
     let nextSettings: Record<string, unknown>;
 
     if (saInput !== undefined && String(typeof saInput === 'string' ? saInput.trim() : 'obj') !== '') {
@@ -560,6 +571,46 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
         return errorResponse(400, parsed.error);
       }
       const existingPub = extractPublicPushConfig(currentSettings);
+      const existingConfiguredProjectId = (
+        existingPub.firebaseProjectId ||
+        existingPub.projectId ||
+        ''
+      ).trim();
+
+      if (validatedFbProjId && validatedFbProjId !== parsed.config.projectId) {
+        return errorResponse(
+          400,
+          `Firebase Service Account project_id ("${parsed.config.projectId}") does not match firebaseProjectId ("${validatedFbProjId}").`,
+          {
+            code: 'FIREBASE_PROJECT_ID_MISMATCH',
+            expectedProjectId: validatedFbProjId,
+            uploadedProjectId: parsed.config.projectId,
+          }
+        );
+      }
+
+      if (
+        existingConfiguredProjectId &&
+        existingConfiguredProjectId !== parsed.config.projectId
+      ) {
+        if (!allowProjectIdOverride) {
+          return errorResponse(
+            409,
+            `Firebase Service Account project_id ("${parsed.config.projectId}") differs from the currently configured Firebase project ("${existingConfiguredProjectId}"). Confirm the real APK google-services.json project_id before overriding (pass allowProjectIdOverride: true to confirm).`,
+            {
+              code: 'FIREBASE_PROJECT_ID_MISMATCH',
+              expectedProjectId: existingConfiguredProjectId,
+              uploadedProjectId: parsed.config.projectId,
+            }
+          );
+        }
+        projectIdOverrideUsed = true;
+        previousConfiguredProjectId = existingConfiguredProjectId;
+        configWarnings.push(
+          `Firebase project_id overridden from "${existingConfiguredProjectId}" to "${parsed.config.projectId}". Confirm the released Android APK matches this project.`
+        );
+      }
+
       const nextDefaultTopic = sanitizeTopicName(
         defaultTopicRaw ?? existingPub.defaultTopic,
         'all_users'
@@ -592,6 +643,34 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
     } else {
       // Update defaultTopic / firebase metadata without overwriting stored private key
       const existingStored = extractStoredPushFcmConfig(currentSettings);
+      if (
+        existingStored &&
+        validatedFbProjId &&
+        validatedFbProjId !== existingStored.projectId &&
+        !allowProjectIdOverride
+      ) {
+        return errorResponse(
+          400,
+          `Configured firebaseProjectId ("${validatedFbProjId}") does not match the stored Service Account project_id ("${existingStored.projectId}"). Upload the matching Service Account JSON or clear credentials first.`,
+          {
+            code: 'FIREBASE_PROJECT_ID_MISMATCH',
+            expectedProjectId: existingStored.projectId,
+            uploadedProjectId: validatedFbProjId,
+          }
+        );
+      }
+      if (
+        existingStored &&
+        validatedFbProjId &&
+        validatedFbProjId !== existingStored.projectId &&
+        allowProjectIdOverride
+      ) {
+        projectIdOverrideUsed = true;
+        previousConfiguredProjectId = existingStored.projectId;
+        configWarnings.push(
+          `firebaseProjectId metadata ("${validatedFbProjId}") differs from stored Service Account project_id ("${existingStored.projectId}").`
+        );
+      }
       const nextDefaultTopic = sanitizeTopicName(
         defaultTopicRaw ?? existingStored?.defaultTopic,
         'all_users'
@@ -647,6 +726,9 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
         configured: publicCfg.configured,
         projectId: publicCfg.projectId,
         defaultTopic: publicCfg.defaultTopic,
+        ...(projectIdOverrideUsed
+          ? { projectIdOverride: true, previousProjectId: previousConfiguredProjectId }
+          : {}),
       },
       ipAddress: ctx.clientIp,
       userAgent: ctx.userAgent,
@@ -656,6 +738,7 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
       ok: true,
       config: publicCfg,
       registeredDevices: formatMaskedRegisteredDevices(updated[0].settingsJson),
+      ...(configWarnings.length > 0 ? { warnings: configWarnings } : {}),
     });
   });
 
@@ -779,6 +862,7 @@ export function registerPushNotificationRoutes(router: WorkerRouter): void {
     const nowIso = new Date().toISOString();
     const nextSettings = withUpsertedPushDeviceToken(app.settingsJson, {
       token: storedToken,
+      tokenHash,
       tokenPreview,
       externalUserId: verifiedExternalUserId || undefined,
       platform,
